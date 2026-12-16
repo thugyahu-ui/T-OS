@@ -6,12 +6,12 @@ Minimal Debian Based Lightweight Linux Distro (OS)
   <h1>T OS Desktop</h1>
   <p>Custom Linux Distribution built on Debian 13</p>
 </div>
-
+<p>It uses QT6 for the GUI it is made in C++ and C programming language</p>
+<p>The OS is optimised to run on any computers (not the 90s one obviously) it has no bloatware every pre installed apps are open source and is lightweight</p>
 
 <table>
   <tr>
     <td><img src="assets/login.png" alt="Login Screen" /></td>
-    <td><img src="assets/desktop.png" alt="Desktop" /></td>
   </tr>
 </table>
 
