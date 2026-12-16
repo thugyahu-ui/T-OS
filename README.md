@@ -7,3 +7,11 @@ Minimal Debian Based Lightweight Linux Distro (OS)
   <p>Custom Linux Distribution built on Debian 13</p>
 </div>
 
+
+<table>
+  <tr>
+    <td><img src="assets/login.png" alt="Login Screen" /></td>
+    <td><img src="assets/desktop.png" alt="Desktop" /></td>
+  </tr>
+</table>
+
