@@ -62,10 +62,8 @@ T OS is built to be easily modified from the desktop down to the system level:
 * **Modular Open-Source Apps** — Swap out or add any Debian 13 package using `apt` without breaking the core desktop environment.
 * **Custom Boot Modes** — Switch between standard hardware-accelerated boot and safe framebuffer graphics directly from the GRUB menu.
 
---
-
 > [!TIP]
-> Since T OS is built on Debian 13, you can install additional fonts, icons, or CLI tools anytime using `sudo apt install <package>`.
+> Since T OS is built on Debian 13, you can install additional fonts, icons, or CLI tools anytime using `sudo apt install <package>` so do whatever you want.
 
 ## Recommended Tweaks
 
