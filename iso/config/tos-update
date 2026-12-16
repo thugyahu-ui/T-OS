@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO="${TOS_REPO:-}"
+if [ -z "$REPO" ] && [ -f /etc/tos-repo ]; then
+    REPO="$(tr -d ' \t\r\n' < /etc/tos-repo)"
+fi
+if [ -z "$REPO" ]; then
+    echo "ERROR: Set your GitHub repo in /etc/tos-repo (e.g. username/ThugMos) or TOS_REPO=owner/repo."
+    exit 1
+fi
+
+ARCH="$(dpkg --print-architecture)"
+CUR_VER="0.0.0"
+if [ -f /etc/tos-version ]; then
+    CUR_VER="$(tr -d ' \t\r\n' < /etc/tos-version)"
+fi
+
+echo "Checking for T OS updates (${REPO}, ${ARCH}, installed: ${CUR_VER})..."
+API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$API_URL")"
+
+TAG="$(printf '%s' "$JSON" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"
+if [ -z "$TAG" ]; then
+    echo "ERROR: Could not read latest release tag from GitHub."
+    exit 1
+fi
+
+LATEST_VER="${TAG#v}"
+if [ "$LATEST_VER" = "$CUR_VER" ] && [ "${1:-}" != "--force" ]; then
+    echo "T OS is already up to date (${CUR_VER}). Run 'tos-update --force' to reinstall."
+    exit 0
+fi
+
+DEB_URL="$(printf '%s' "$JSON" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*tos-desktop_[^"]*_'${ARCH}'\.deb"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"
+SHA_URL="$(printf '%s' "$JSON" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*tos-desktop_[^"]*_'${ARCH}'\.deb\.sha256"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"
+
+if [ -z "$DEB_URL" ]; then
+    echo "ERROR: Release ${TAG} does not contain a ${ARCH} .deb package."
+    exit 1
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+DEB_FILE="${TMP_DIR}/$(basename "$DEB_URL")"
+echo "Downloading ${TAG} (${ARCH})..."
+curl -fL --progress-bar "$DEB_URL" -o "$DEB_FILE"
+
+if [ -n "$SHA_URL" ]; then
+    SHA_FILE="${TMP_DIR}/$(basename "$SHA_URL")"
+    curl -fsSL "$SHA_URL" -o "$SHA_FILE"
+    echo "Verifying SHA-256 checksum..."
+    (cd "$TMP_DIR" && sha256sum -c "$(basename "$SHA_FILE")")
+fi
+
+echo "Installing T OS ${LATEST_VER}..."
+if [ "$(id -u)" -eq 0 ]; then
+    apt-get update -qq
+    apt-get install -y --allow-downgrades "$DEB_FILE"
+else
+    sudo apt-get update -qq
+    sudo apt-get install -y --allow-downgrades "$DEB_FILE"
+fi
+
+echo "Updated T OS from ${CUR_VER} to ${LATEST_VER}."
+echo "Sign out or restart T OS to load the new desktop shell."

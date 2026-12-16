@@ -1,0 +1,8 @@
+polkit.addRule(function(action, subject) {
+    if (subject.user === "tos" || subject.isInGroup("sudo") || subject.isInGroup("netdev")) {
+        if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
+            action.id.indexOf("org.freedesktop.login1.") === 0) {
+            return polkit.Result.YES;
+        }
+    }
+});
