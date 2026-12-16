@@ -28,7 +28,7 @@
 
 ## About
 
-**T OS** is a fast, minimal operating system designed to run smoothly on modern and older hardware alike without unnecessary background services or bloatware. The desktop environment and core utilities are written natively in **C and C++** using **Qt6**, running on top of a stripped-down **Debian 13** base.
+**T OS** is a fast, minimal operating system designed to run smoothly on modern and older hardware (obviously not the 80s/90s computers) alike without unnecessary background services or bloatware. The desktop environment and core utilities are written natively in **C and C++** using **Qt6**, running on top of a stripped-down **Debian 13** base.
 
 Every pre-installed application is lightweight and 100% open source.
 
