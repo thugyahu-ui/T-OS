@@ -63,16 +63,15 @@ T OS is built to be easily modified from the desktop down to the system level:
 * **Custom Boot Modes** — Switch between standard hardware-accelerated boot and safe framebuffer graphics directly from the GRUB menu.
 
 --
+
+> [!TIP]
+> Since T OS is built on Debian 13, you can install additional fonts, icons, or CLI tools anytime using `sudo apt install <package>`.
+
 ## Recommended Tweaks
 
 * I would recommend turning of the "Translucent Glass Compositing" In settings>performance if you want to run smoothly on older hardwares
 * And i would recommend turning on dark mode if you dont want to burn your eyes
 * Only turn on "Translucent Glass Compositing" and turn off dark mode if you want to idk feel like windows or something (obviously the os dont look like windows even with them turned on)
-
-
-
-> [!TIP]
-> Since T OS is built on Debian 13, you can install additional fonts, icons, or CLI tools anytime using `sudo apt install <package>`.
 
 ---
 
