@@ -1,9 +1,0 @@
-// Allow live user 'tos' to manage NetworkManager and system power without prompts
-polkit.addRule(function(action, subject) {
-    if (subject.user === "tos") {
-        if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
-            action.id.indexOf("org.freedesktop.login1.") === 0) {
-            return polkit.Result.YES;
-        }
-    }
-});
