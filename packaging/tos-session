@@ -1,0 +1,27 @@
+#!/bin/sh
+export TOS_STANDALONE=1
+export QT_QPA_PLATFORM=xcb
+export GDK_BACKEND=x11
+export XDG_CURRENT_DESKTOP=TOS
+export XDG_SESSION_DESKTOP=tos
+
+CPPOS_BIN=""
+for cand in /usr/local/bin/cppos /usr/bin/cppos; do
+    if [ -x "$cand" ]; then
+        CPPOS_BIN="$cand"
+        break
+    fi
+done
+if [ -z "$CPPOS_BIN" ]; then
+    CPPOS_BIN="$(command -v cppos 2>/dev/null || true)"
+fi
+if [ -z "$CPPOS_BIN" ]; then
+    echo "cppos binary not found" >&2
+    exit 1
+fi
+
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-run-session >/dev/null 2>&1; then
+    exec dbus-run-session -- "$CPPOS_BIN"
+fi
+
+exec "$CPPOS_BIN"

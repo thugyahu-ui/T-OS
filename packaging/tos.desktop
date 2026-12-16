@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=T OS
+Comment=T OS Desktop Environment
+Exec=/usr/local/bin/tos-session
+TryExec=/usr/local/bin/tos-session
+Type=Application
+DesktopNames=TOS
