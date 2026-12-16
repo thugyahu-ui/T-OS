@@ -1,0 +1,14 @@
+{
+  "name": "Paper Light",
+  "darkMode": false,
+  "accentHex": "#2563eb",
+  "glassEnabled": true,
+  "glassBlur": 26,
+  "cornerRadius": 12,
+  "taskbarOpacity": 58,
+  "taskbarHeight": 46,
+  "backdropPreset": "paper",
+  "wallpaper": "",
+  "iconPack": "",
+  "gtkTheme": ""
+}

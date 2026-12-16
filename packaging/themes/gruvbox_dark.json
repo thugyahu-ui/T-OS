@@ -1,0 +1,14 @@
+{
+  "name": "Gruvbox Dark",
+  "darkMode": true,
+  "accentHex": "#fabd2f",
+  "glassEnabled": true,
+  "glassBlur": 24,
+  "cornerRadius": 10,
+  "taskbarOpacity": 68,
+  "taskbarHeight": 46,
+  "backdropPreset": "sand",
+  "wallpaper": "",
+  "iconPack": "",
+  "gtkTheme": ""
+}

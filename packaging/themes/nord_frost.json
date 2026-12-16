@@ -1,0 +1,14 @@
+{
+  "name": "Nord Frost",
+  "darkMode": true,
+  "accentHex": "#88c0d0",
+  "glassEnabled": true,
+  "glassBlur": 30,
+  "cornerRadius": 12,
+  "taskbarOpacity": 62,
+  "taskbarHeight": 46,
+  "backdropPreset": "mist",
+  "wallpaper": "",
+  "iconPack": "",
+  "gtkTheme": ""
+}
