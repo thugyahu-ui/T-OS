@@ -1,0 +1,133 @@
+name: Release T OS OTA Update (.deb only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.1)"
+        required: true
+        default: "1.0.1"
+      arch:
+        description: "Target architecture(s)"
+        type: choice
+        default: "both"
+        options:
+          - both
+          - amd64
+          - arm64
+      with_webengine:
+        description: "Build with Qt6 WebEngine"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      tag: ${{ steps.set-tag.outputs.tag }}
+      ver: ${{ steps.set-tag.outputs.ver }}
+    steps:
+      - id: set-matrix
+        run: |
+          ARCH_CHOICE="${{ github.event.inputs.arch || 'both' }}"
+          if [ "$ARCH_CHOICE" = "amd64" ]; then
+            echo 'matrix={"include":[{"arch":"amd64","runner":"ubuntu-24.04"}]}' >> "$GITHUB_OUTPUT"
+          elif [ "$ARCH_CHOICE" = "arm64" ]; then
+            echo 'matrix={"include":[{"arch":"arm64","runner":"ubuntu-24.04-arm"}]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix={"include":[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]}' >> "$GITHUB_OUTPUT"
+          fi
+
+      - id: set-tag
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          VER="${VER#v}"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft release before parallel uploads
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.set-tag.outputs.tag }}
+          name: "T OS Update (${{ steps.set-tag.outputs.tag }})"
+          draft: true
+          generate_release_notes: true
+
+  build-deb:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: debian:trixie
+    steps:
+      - name: Install build tools & git
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          PKGS="git ca-certificates cmake make g++ pkg-config libx11-dev libxext-dev qt6-base-dev qt6-multimedia-dev qt6-svg-dev dpkg-dev"
+          if [ "${{ github.event.inputs.with_webengine }}" != "false" ]; then
+            PKGS="$PKGS qt6-webengine-dev"
+          fi
+          apt-get install -y --no-install-recommends $PKGS
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Compile cppos (Debian 13 Trixie ABI)
+        run: |
+          WE_FLAG=$([ "${{ github.event.inputs.with_webengine }}" != "false" ] && echo ON || echo OFF)
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DTOS_WITH_WEBENGINE="$WE_FLAG"
+          cmake --build build -j"$(nproc)"
+          strip build/cppos || true
+
+      - name: Package .deb
+        run: |
+          VER="${{ needs.plan.outputs.ver }}"
+          ARCH="${{ matrix.arch }}"
+          PKG="tos-desktop_${VER}_${ARCH}"
+          mkdir -p "${PKG}/DEBIAN" "${PKG}/usr/local/bin" "${PKG}/usr/local/sbin"                    "${PKG}/usr/share/tos/assets" "${PKG}/usr/share/tos/themes"                    "${PKG}/usr/share/xsessions" "${PKG}/etc"
+          install -m 0755 build/cppos "${PKG}/usr/local/bin/cppos"
+          install -m 0755 iso/config/tos-session "${PKG}/usr/local/bin/tos-session"
+          install -m 0755 iso/config/tos-update "${PKG}/usr/local/bin/tos-update"
+          install -m 0755 iso/config/tos-install-disk.sh "${PKG}/usr/local/sbin/tos-install-disk"
+          install -m 0644 iso/config/tos.desktop "${PKG}/usr/share/xsessions/tos.desktop"
+          install -m 0644 iso/config/openbox-rc.xml "${PKG}/usr/share/tos/openbox-rc.xml"
+          if [ -d assets ]; then cp -a assets/. "${PKG}/usr/share/tos/assets/"; fi
+          if [ -d packaging/themes ]; then cp -a packaging/themes/. "${PKG}/usr/share/tos/themes/"; fi
+          echo "${VER}" > "${PKG}/etc/tos-version"
+          echo "${{ github.repository }}" > "${PKG}/etc/tos-repo"
+          cat > "${PKG}/DEBIAN/control" <<EOF
+          Package: tos-desktop
+          Version: ${VER}
+          Section: x11
+          Priority: optional
+          Architecture: ${ARCH}
+          Maintainer: T-OS
+          Description: T OS Desktop Shell OTA Update Package (Debian 13 Trixie)
+          EOF
+          dpkg-deb --build --root-owner-group "${PKG}" "${PKG}.deb"
+          sha256sum "${PKG}.deb" > "${PKG}.deb.sha256"
+
+      - name: Upload OTA .deb to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          files: |
+            tos-desktop_${{ needs.plan.outputs.ver }}_${{ matrix.arch }}.deb
+            tos-desktop_${{ needs.plan.outputs.ver }}_${{ matrix.arch }}.deb.sha256
+
+  publish:
+    needs: [plan, build-deb]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release edit "${{ needs.plan.outputs.tag }}" --repo "${{ github.repository }}" --draft=false
