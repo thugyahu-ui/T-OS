@@ -102,11 +102,7 @@ qemu-system-x86_64 \
   -vga virtio
 
 </details>
-License
+<h1>License</h1>
 This project is licensed under the GNU General Public License v3.0 (GPL-3.0). See the LICENSE file for details.
 
-### Quick Ways to Tweak This README Later
-* **Change badge colors:** Replace the hex codes at the end of the `img.shields.io` URLs (e.g., `00599C` or `41CD52`) with any hex color you want.
-* **Add more alert types:** GitHub supports five colored callouts—`[!NOTE]` (blue), `[!TIP]` (green), `[!IMPORTANT]` (purple), `[!WARNING]` (yellow), and `[!CAUTION]` (red).
-* **Add a desktop screenshot:** Drop `desktop.png` into `assets/` and add another `<img src="assets/desktop.png" width="80%" />` inside the **Preview** `<div>`.
 
