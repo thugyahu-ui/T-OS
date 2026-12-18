@@ -38,7 +38,7 @@ struct TAppManifest {
     QString id;          // e.g. "com.tos.calculator"
     QString name;        // e.g. "Calculator"
     QString version;     // e.g. "1.0.0"
-    QString author;      // e.g. "Sachin"
+    QString author;      // e.g. "Ohfr"
     QString category;    // e.g. "Utilities"
     QString entry;       // e.g. "calc.tos"
     QString iconCode;    // e.g. "CAL"
