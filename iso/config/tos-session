@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+export TOS_STANDALONE=1
+export XDG_CURRENT_DESKTOP="TOS"
+export XDG_SESSION_DESKTOP="tos"
+export XDG_SESSION_TYPE="x11"
+export QT_QPA_PLATFORM="xcb"
+export GDK_BACKEND="x11"
+
+if grep -q "tos.safe_graphics=1" /proc/cmdline 2>/dev/null; then
+    export TOS_SAFE_GRAPHICS=1
+    export LIBGL_ALWAYS_SOFTWARE=1
+fi
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-launch >/dev/null 2>&1; then
+    eval "$(dbus-launch --sh-syntax --exit-with-session)"
+fi
+
+if command -v pipewire >/dev/null 2>&1; then
+    pgrep -u "$USER" -x pipewire >/dev/null 2>&1 || pipewire &
+    pgrep -u "$USER" -x pipewire-pulse >/dev/null 2>&1 || pipewire-pulse &
+    pgrep -u "$USER" -x wireplumber >/dev/null 2>&1 || wireplumber &
+fi
+
+xsetroot -solid "#000000" 2>/dev/null || true
+xsetroot -cursor_name left_ptr 2>/dev/null || true
+
+CPPOS_BIN="/usr/local/bin/cppos"
+if [ ! -x "$CPPOS_BIN" ]; then
+    CPPOS_BIN="$(command -v cppos 2>/dev/null || true)"
+fi
+
+if [ -x "$CPPOS_BIN" ]; then
+    exec "$CPPOS_BIN"
+fi
