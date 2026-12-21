@@ -21,6 +21,7 @@
 #include "tos_ipc.h"
 #include "tos_uapi.h"
 #include <QAbstractAnimation>
+#include <QEasingCurve>
 #include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QFrame>
@@ -42,6 +43,7 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QSet>
+#include <QShowEvent>
 #include <QSize>
 #include <QSlider>
 #include <QString>
@@ -59,6 +61,7 @@ public:
 protected:
     void keyPressEvent(QKeyEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
+    void showEvent(QShowEvent* e) override;
 
 private:
     OSTheme m_theme;
@@ -68,6 +71,7 @@ private:
     QVector<LinuxAppManifest> m_termuxApps;
     QVector<OSWindow*> m_windows;
     QHash<OSWindow*, QPushButton*> m_taskbarBtns;
+    QHash<OSWindow*, QString> m_taskbarStyleKey;
     OSWindow* m_activeWin = nullptr;
 
     DesktopCanvas* m_desktop = nullptr;
@@ -98,9 +102,6 @@ private:
     QFileSystemWatcher* m_desktopWatcher = nullptr;
     QString m_watchedDesktopDir;
     QPointer<BootScreen> m_bootScreen;
-#ifdef CPPOS_HAS_WEBENGINE
-    QWebEngineView* m_webEngineKeepAlive = nullptr;
-#endif
 
     GlassFrame* m_startMenu = nullptr;
     AccountStore m_accounts;
@@ -150,11 +151,12 @@ private:
 
     QFrame* m_sharePrompt = nullptr;
     QLabel* m_sharePromptTitle = nullptr;
+    QLabel* m_sharePromptHint = nullptr;
     QLabel* m_sharePromptImg = nullptr;
     QPushButton* m_sharePromptDeny = nullptr;
     QPushButton* m_sharePromptAllow = nullptr;
     QTimer* m_sharePromptTimer = nullptr;
-    QPointer<QPropertyAnimation> m_sharePromptAnim;
+    QPointer<QAbstractAnimation> m_sharePromptAnim;
     std::function<void(bool)> m_pendingShareDecision;
 
     QFrame* m_shareNotif = nullptr;
@@ -193,6 +195,7 @@ private:
     QPointer<BrowserWidget> m_activeShareBrowser;
     QLabel* m_batteryLabel = nullptr;
     QTimer* m_batteryTimer = nullptr;
+    QString m_lastBatteryKey;
     QPushButton* m_trayBtn = nullptr;
     QLabel* m_clockLabel = nullptr;
 
@@ -222,6 +225,7 @@ private:
     QString m_lastBaseKey;
     int m_lastBlurRadius = -1;
     QString m_lastAppStyleKey;
+    QString m_lastChromeKey;
     QString m_defaultFontFamily;
     QString m_lastFontKey;
     QString m_lastCursorKey;
@@ -241,6 +245,13 @@ private:
     void positionTaskbar();
     PerfSnapshot capturePerfSnapshot() const;
     void updatePerfHud();
+
+    void slideWidget(QWidget* w, const QPoint& from, const QPoint& to, int ms,
+                     QEasingCurve::Type curve, QPointer<QAbstractAnimation>& slot,
+                     std::function<void()> onDone = nullptr);
+    void placeWindow(OSWindow* win, int baseX, int baseY, int minW, int minH);
+    void wireWindow(OSWindow* win, X11AppContainer* embed = nullptr,
+                    std::function<void()> onLaunchSettled = nullptr);
 
     void showCaptureToast(const QPixmap& thumb, const QString& title, const QString& filePath);
     QPixmap grabTosPreviewPixmap();
@@ -343,9 +354,12 @@ private:
     void buildUI();
     void applyThemeAll(bool save = true);
 
+    bool hasAppSpec(const QString& id) const;
     AppSpec findAppSpec(const QString& id) const;
     OSWindow* spawnScriptWindow(const QString& title, int w, int h, QVBoxLayout*& outLayout,
                                 const QString& badge = "TL", const QString& badgeCol = "#10b981");
+    void showTextWindow(const QString& title, const QString& text,
+                        const QString& badge = "OUT", const QString& badgeCol = "#0ea5e9");
     void runScriptFile(const QString& filePath, const QString& badge = "TL", const QString& badgeCol = "#10b981");
     void launchTApp(const TAppManifest& m);
 

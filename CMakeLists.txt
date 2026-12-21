@@ -13,7 +13,7 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Threads REQUIRED)
 find_package(X11 REQUIRED)
-option(TOS_WITH_WEBENGINE "Build with Qt6 WebEngine built-in browser" ON)
+option(TOS_WITH_WEBENGINE "Build with Qt6 WebEngine browser" ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Multimedia MultimediaWidgets)
 if(TOS_WITH_WEBENGINE)
@@ -35,6 +35,7 @@ add_executable(cppos
     src/core/BootScreen.hpp
     src/core/Theme.hpp
     src/core/OSWindow.hpp
+    src/core/TLang.hpp
     src/core/X11AppContainer.hpp
 
     src/shell/DesktopOverlays.hpp

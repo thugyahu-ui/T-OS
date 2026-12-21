@@ -3,8 +3,8 @@
 #include "MediaViewer.hpp"
 #include <QApplication>
 #include <QDesktopServices>
-#include <QEvent>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -33,8 +33,7 @@ int DesktopShell::gridMaxRows() const {
 }
 
 QPoint DesktopShell::gridToPixel(const QPoint& cell) const {
-    return QPoint(gridMargin() + cell.x() * gridCellW(),
-                  gridMargin() + cell.y() * gridCellH());
+    return QPoint(gridMargin() + cell.x() * gridCellW(), gridMargin() + cell.y() * gridCellH());
 }
 
 QPoint DesktopShell::pixelToGrid(const QPoint& px) const {
@@ -44,9 +43,9 @@ QPoint DesktopShell::pixelToGrid(const QPoint& px) const {
 }
 
 QString DesktopShell::iconKeyAtCell(const QPoint& cell, const QString& ignoreKey) const {
-    for (auto* icon : m_desktopIcons) {
-        if (icon->key() == ignoreKey) continue;
-        if (m_iconGridPos.value(icon->key(), QPoint(-1, -1)) == cell) return icon->key();
+    for (auto* ic : m_desktopIcons) {
+        if (ic->key() == ignoreKey) continue;
+        if (m_iconGridPos.value(ic->key(), QPoint(-1, -1)) == cell) return ic->key();
     }
     return {};
 }
@@ -55,29 +54,18 @@ QPoint DesktopShell::findFreeCell(const QString& ignoreKey) const {
     int rows = gridMaxRows();
     for (int c = 0; c < 40; ++c) {
         for (int r = 0; r < rows; ++r) {
-            QPoint candidate(c, r);
-            if (iconKeyAtCell(candidate, ignoreKey).isEmpty()) return candidate;
+            if (iconKeyAtCell(QPoint(c, r), ignoreKey).isEmpty()) return QPoint(c, r);
         }
     }
     return QPoint(0, 0);
 }
 
 QString DesktopShell::desktopMenuStyle() const {
-    return QString(
-        "QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 9px; padding: 5px; }"
-        "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
-        "QMenu::item:selected { background: %4; color: %5; }"
-        "QMenu::item:disabled { color: #71717a; }"
-        "QMenu::separator { height: 1px; background: %3; margin: 4px 6px; }")
-        .arg(m_theme.darkMode ? "#18181b" : "#ffffff",
-             m_theme.textPrimary(),
-             m_theme.borderHex(),
-             m_theme.effectiveAccent(),
-             m_theme.accentButtonText());
+    return OSStyle::menu(m_theme);
 }
 
 void DesktopShell::restackDesktopLayer() {
-    for (auto* icon : m_desktopIcons) icon->lower();
+    for (auto* ic : m_desktopIcons) ic->lower();
     if (m_wallpaperLabel) m_wallpaperLabel->lower();
     if (m_taskbar) m_taskbar->raise();
     if (m_perfHud && m_perfHud->isVisible()) m_perfHud->raise();
@@ -86,53 +74,50 @@ void DesktopShell::restackDesktopLayer() {
 }
 
 void DesktopShell::syncDesktopWatcher() {
-    QString target = activeDesktopDir();
-    if (m_watchedDesktopDir == target) return;
+    QString tgt = activeDesktopDir();
+    if (m_watchedDesktopDir == tgt) return;
     if (!m_desktopWatcher->directories().isEmpty()) {
         m_desktopWatcher->removePaths(m_desktopWatcher->directories());
     }
-    m_watchedDesktopDir = target;
-    m_desktopWatcher->addPath(target);
+    m_watchedDesktopDir = tgt;
+    m_desktopWatcher->addPath(tgt);
 }
 
 void DesktopShell::handleIconDropped(DesktopAppIcon* icon, const QPoint& droppedPx) {
     QString key = icon->key();
     QPoint oldCell = m_iconGridPos.value(key, QPoint(0, 0));
     QPoint newCell = pixelToGrid(droppedPx);
-
-    QString occupantKey = iconKeyAtCell(newCell, key);
-    if (!occupantKey.isEmpty()) m_iconGridPos[occupantKey] = oldCell;
+    QString occ = iconKeyAtCell(newCell, key);
+    if (!occ.isEmpty()) m_iconGridPos[occ] = oldCell;
     m_iconGridPos[key] = newCell;
-
     layoutDesktopIcons();
     restackDesktopLayer();
     scheduleSaveConfig();
 }
 
 void DesktopShell::layoutDesktopIcons() {
-    int effectiveIconPx = m_theme.scaled(m_theme.iconSize);
+    int px = m_theme.scaled(m_theme.iconSize);
     int maxC = gridMaxCols();
     int maxR = gridMaxRows();
 
-    for (auto* icon : m_desktopIcons) {
-        icon->updateAppearance(effectiveIconPx, m_theme.effectiveAccent(), m_theme.darkMode);
-        icon->setVisible(m_theme.showDesktopIcons);
-
-        QPoint cell = m_iconGridPos.value(icon->key(), QPoint(-1, -1));
+    for (auto* ic : m_desktopIcons) {
+        ic->updateAppearance(px, m_theme.effectiveAccent(), m_theme.darkMode);
+        ic->setVisible(m_theme.showDesktopIcons);
+        QPoint cell = m_iconGridPos.value(ic->key(), QPoint(-1, -1));
         if (cell.x() < 0 || cell.y() < 0) {
-            cell = findFreeCell(icon->key());
-            m_iconGridPos[icon->key()] = cell;
+            cell = findFreeCell(ic->key());
+            m_iconGridPos[ic->key()] = cell;
         }
-        icon->move(gridToPixel(QPoint(qBound(0, cell.x(), maxC - 1), qBound(0, cell.y(), maxR - 1))));
+        ic->move(gridToPixel(QPoint(qBound(0, cell.x(), maxC - 1), qBound(0, cell.y(), maxR - 1))));
     }
 }
 
 void DesktopShell::autoArrangeDesktopIcons() {
     int rows = gridMaxRows();
-    int idx = 0;
-    for (auto* icon : m_desktopIcons) {
-        m_iconGridPos[icon->key()] = QPoint(idx / rows, idx % rows);
-        ++idx;
+    int i = 0;
+    for (auto* ic : m_desktopIcons) {
+        m_iconGridPos[ic->key()] = QPoint(i / rows, i % rows);
+        ++i;
     }
     layoutDesktopIcons();
     restackDesktopLayer();
@@ -141,64 +126,59 @@ void DesktopShell::autoArrangeDesktopIcons() {
 
 void DesktopShell::clearDesktopSelection() {
     m_selectedKeys.clear();
-    for (auto* icon : m_desktopIcons) icon->setSelected(false);
+    for (auto* ic : m_desktopIcons) ic->setSelected(false);
 }
 
 void DesktopShell::selectAllDesktopIcons() {
     m_selectedKeys.clear();
-    for (auto* icon : m_desktopIcons) {
-        m_selectedKeys.insert(icon->key());
-        icon->setSelected(true);
+    for (auto* ic : m_desktopIcons) {
+        m_selectedKeys.insert(ic->key());
+        ic->setSelected(true);
     }
 }
 
 void DesktopShell::toggleDesktopIconSelection(const QString& key) {
     if (m_selectedKeys.contains(key)) m_selectedKeys.remove(key);
     else m_selectedKeys.insert(key);
-    for (auto* icon : m_desktopIcons) {
-        icon->setSelected(m_selectedKeys.contains(icon->key()));
-    }
+    for (auto* ic : m_desktopIcons) ic->setSelected(m_selectedKeys.contains(ic->key()));
 }
 
 void DesktopShell::updateDesktopSelectionRect(const QRect& selRect, bool additive) {
     if (!additive) m_selectedKeys.clear();
-    for (auto* icon : m_desktopIcons) {
-        bool hit = icon->isVisible() && icon->geometry().intersects(selRect);
-        if (hit) m_selectedKeys.insert(icon->key());
-        icon->setSelected(m_selectedKeys.contains(icon->key()));
+    for (auto* ic : m_desktopIcons) {
+        if (ic->isVisible() && ic->geometry().intersects(selRect)) m_selectedKeys.insert(ic->key());
+        ic->setSelected(m_selectedKeys.contains(ic->key()));
     }
 }
 
 QStringList DesktopShell::selectedDesktopFilePaths() const {
     QStringList paths;
-    for (const QString& key : m_selectedKeys) {
-        if (m_fileIconPaths.contains(key)) {
-            paths.push_back(m_fileIconPaths.value(key));
-        }
+    for (const QString& k : m_selectedKeys) {
+        if (m_fileIconPaths.contains(k)) paths.push_back(m_fileIconPaths.value(k));
     }
     return paths;
 }
 
 void DesktopShell::copySelectedDesktopFiles(bool cut) {
     QStringList paths = selectedDesktopFilePaths();
-    if (paths.isEmpty()) return;
-    OSClipboard::copyPaths(paths, cut);
+    if (!paths.isEmpty()) OSClipboard::copyPaths(paths, cut);
 }
 
 void DesktopShell::deleteSelectedDesktopFiles() {
     QStringList paths = selectedDesktopFilePaths();
     if (paths.isEmpty()) return;
     QString prompt = (paths.size() == 1)
-        ? ("Permanently delete '" + QFileInfo(paths.first()).fileName() + "'?")
-        : QString("Permanently delete %1 selected desktop files?").arg(paths.size());
-    if (QMessageBox::question(this, "Confirm Delete", prompt) != QMessageBox::Yes) return;
+        ? ("Delete '" + sanitizeSingleLine(QFileInfo(paths.first()).fileName(), 60) + "'?")
+        : QString("Delete %1 selected items?").arg(paths.size());
+    if (QMessageBox::question(this, "Confirm Delete", prompt,
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
 
     bool any = false;
-    for (const QString& fullPath : paths) {
-        QFileInfo info(fullPath);
-        bool ok = info.isDir() ? QDir(fullPath).removeRecursively() : QFile::remove(fullPath);
+    for (const QString& p : paths) {
+        QFileInfo fi(p);
+        bool ok = fi.isDir() ? QDir(p).removeRecursively() : QFile::remove(p);
         if (ok) {
-            QString key = "file:" + info.fileName();
+            QString key = "file:" + fi.fileName();
             m_iconGridPos.remove(key);
             m_selectedKeys.remove(key);
             any = true;
@@ -211,226 +191,99 @@ void DesktopShell::deleteSelectedDesktopFiles() {
 }
 
 void DesktopShell::rebuildDesktopIcons() {
-    for (auto* icon : m_desktopIcons) {
-        icon->hide();
-        icon->deleteLater();
+    for (auto* ic : m_desktopIcons) {
+        ic->hide();
+        ic->deleteLater();
     }
     m_desktopIcons.clear();
     m_fileIconPaths.clear();
 
+    auto addAppIcon = [&](const QString& appId, const QString& name, const QString& kind,
+                          const QString& badge, const QString& col,
+                          const QString& removeLabel, std::function<void()> onRemove) {
+        auto* ic = new DesktopAppIcon(appId, name, m_desktop, kind, badge, col);
+        ic->setCustomIconPath(resolveAppIconPath(appId));
+        ic->setSelected(m_selectedKeys.contains(appId));
+        ic->onSelectToggle = [this, appId](bool) { closeStartMenu(); toggleDesktopIconSelection(appId); };
+        ic->onClicked = [this, appId]() { closeStartMenu(); clearDesktopSelection(); launchApp(findAppSpec(appId)); };
+        ic->onDropped = [this, ic](const QPoint& pt) { handleIconDropped(ic, pt); };
+        ic->onContextMenu = [this, appId, name, removeLabel, onRemove, ic](const QPoint& gpos) {
+            closeStartMenu();
+            QPointer<DesktopAppIcon> safe(ic);
+            QMenu menu(this);
+            menu.setStyleSheet(desktopMenuStyle());
+            QAction* aOpen = menu.addAction("Open " + name);
+            QAction* aMore = menu.addAction("Settings...");
+            menu.addSeparator();
+            QAction* aRem = menu.addAction(removeLabel);
+            QAction* pick = menu.exec(gpos);
+            clearDesktopSelection();
+            if (safe) {
+                QEvent ev(QEvent::Leave);
+                QApplication::sendEvent(safe, &ev);
+                safe->update();
+            }
+            if (pick == aOpen) launchApp(findAppSpec(appId));
+            else if (pick == aMore) openAppSettingsDialog(findAppSpec(appId));
+            else if (pick == aRem && onRemove) {
+                onRemove();
+                rebuildDesktopIcons();
+                scheduleSaveConfig();
+            }
+        };
+        m_desktopIcons.push_back(ic);
+    };
+
     for (const auto& app : m_apps) {
         if (m_hiddenApps.contains(app.id)) continue;
-
-        auto* iconWidget = new DesktopAppIcon(app.id, app.name, m_desktop, app.id);
-        iconWidget->setCustomIconPath(resolveAppIconPath(app.id));
-        iconWidget->setSelected(m_selectedKeys.contains(app.id));
-        iconWidget->onSelectToggle = [this, id = app.id](bool) {
-            closeStartMenu();
-            toggleDesktopIconSelection(id);
-        };
-        iconWidget->onClicked = [this, app]() {
-            closeStartMenu();
-            clearDesktopSelection();
-            launchApp(app);
-        };
-        iconWidget->onDropped = [this, iconWidget](const QPoint& pt) { handleIconDropped(iconWidget, pt); };
-        iconWidget->onContextMenu = [this, app, iconWidget](const QPoint& globalPos) {
-            closeStartMenu();
-            QPointer<DesktopAppIcon> safeIcon(iconWidget);
-            QMenu menu(this);
-            menu.setStyleSheet(desktopMenuStyle());
-            QAction* actOpen = menu.addAction("Open " + app.name);
-            QAction* actMore = menu.addAction("More Settings...");
-            menu.addSeparator();
-            QAction* actRemove = menu.addAction("Remove from Desktop");
-            QAction* chosen = menu.exec(globalPos);
-            clearDesktopSelection();
-            if (safeIcon) {
-                QEvent leaveEv(QEvent::Leave);
-                QApplication::sendEvent(safeIcon, &leaveEv);
-                safeIcon->update();
-            }
-            if (chosen == actOpen) launchApp(app);
-            else if (chosen == actMore) openAppSettingsDialog(app);
-            else if (chosen == actRemove) {
-                m_hiddenApps.insert(app.id);
-                rebuildDesktopIcons();
-                scheduleSaveConfig();
-            }
-        };
-        m_desktopIcons.push_back(iconWidget);
+        addAppIcon(app.id, app.name, app.id, "", "", "Remove from Desktop",
+                   [this, id = app.id]() { m_hiddenApps.insert(id); });
     }
-
     for (const auto& m : m_tapps) {
-        QString appId = "tapp:" + m.id;
-        if (!m_pinnedTApps.contains(appId)) continue;
-
-        auto* iconWidget = new DesktopAppIcon(appId, m.name, m_desktop, "tapp", m.iconCode, m.iconColor);
-        iconWidget->setCustomIconPath(resolveAppIconPath(appId));
-        iconWidget->setSelected(m_selectedKeys.contains(appId));
-        iconWidget->onSelectToggle = [this, appId](bool) {
-            closeStartMenu();
-            toggleDesktopIconSelection(appId);
-        };
-        iconWidget->onClicked = [this, appId]() {
-            closeStartMenu();
-            clearDesktopSelection();
-            launchApp(findAppSpec(appId));
-        };
-        iconWidget->onDropped = [this, iconWidget](const QPoint& pt) { handleIconDropped(iconWidget, pt); };
-        iconWidget->onContextMenu = [this, m, appId, iconWidget](const QPoint& globalPos) {
-            closeStartMenu();
-            QPointer<DesktopAppIcon> safeIcon(iconWidget);
-            QMenu menu(this);
-            menu.setStyleSheet(desktopMenuStyle());
-            QAction* actOpen = menu.addAction("Open " + m.name);
-            QAction* actMore = menu.addAction("More Settings...");
-            menu.addSeparator();
-            QAction* actUnpin = menu.addAction("Unpin from Desktop");
-            QAction* chosen = menu.exec(globalPos);
-            clearDesktopSelection();
-            if (safeIcon) {
-                QEvent leaveEv(QEvent::Leave);
-                QApplication::sendEvent(safeIcon, &leaveEv);
-                safeIcon->update();
-            }
-            if (chosen == actOpen) launchApp(findAppSpec(appId));
-            else if (chosen == actMore) openAppSettingsDialog(findAppSpec(appId));
-            else if (chosen == actUnpin) {
-                m_pinnedTApps.remove(appId);
-                rebuildDesktopIcons();
-                scheduleSaveConfig();
-            }
-        };
-        m_desktopIcons.push_back(iconWidget);
+        QString id = "tapp:" + m.id;
+        if (!m_pinnedTApps.contains(id)) continue;
+        addAppIcon(id, m.name, "tapp", m.iconCode, m.iconColor, "Unpin",
+                   [this, id]() { m_pinnedTApps.remove(id); });
     }
-
     for (const auto& m : m_linuxApps) {
-        QString appId = "linux:" + m.id;
-        if (!m_pinnedLinuxApps.contains(appId)) continue;
-
-        auto* iconWidget = new DesktopAppIcon(appId, m.name, m_desktop, "tapp", m.iconCode, m.iconColor);
-        iconWidget->setCustomIconPath(resolveAppIconPath(appId));
-        iconWidget->setSelected(m_selectedKeys.contains(appId));
-        iconWidget->onSelectToggle = [this, appId](bool) {
-            closeStartMenu();
-            toggleDesktopIconSelection(appId);
-        };
-        iconWidget->onClicked = [this, appId]() {
-            closeStartMenu();
-            clearDesktopSelection();
-            launchApp(findAppSpec(appId));
-        };
-        iconWidget->onDropped = [this, iconWidget](const QPoint& pt) { handleIconDropped(iconWidget, pt); };
-        iconWidget->onContextMenu = [this, m, appId, iconWidget](const QPoint& globalPos) {
-            closeStartMenu();
-            QPointer<DesktopAppIcon> safeIcon(iconWidget);
-            QMenu menu(this);
-            menu.setStyleSheet(desktopMenuStyle());
-            QAction* actOpen = menu.addAction("Open " + m.name);
-            QAction* actMore = menu.addAction("More Settings...");
-            menu.addSeparator();
-            QAction* actUnpin = menu.addAction("Unpin from Desktop");
-            QAction* chosen = menu.exec(globalPos);
-            clearDesktopSelection();
-            if (safeIcon) {
-                QEvent leaveEv(QEvent::Leave);
-                QApplication::sendEvent(safeIcon, &leaveEv);
-                safeIcon->update();
-            }
-            if (chosen == actOpen) launchApp(findAppSpec(appId));
-            else if (chosen == actMore) openAppSettingsDialog(findAppSpec(appId));
-            else if (chosen == actUnpin) {
-                m_pinnedLinuxApps.remove(appId);
-                rebuildDesktopIcons();
-                scheduleSaveConfig();
-            }
-        };
-        m_desktopIcons.push_back(iconWidget);
+        QString id = "linux:" + m.id;
+        if (!m_pinnedLinuxApps.contains(id)) continue;
+        addAppIcon(id, m.name, "tapp", m.iconCode, m.iconColor, "Unpin",
+                   [this, id]() { m_pinnedLinuxApps.remove(id); });
     }
-
     for (const auto& m : m_termuxApps) {
-        QString appId = "termux:" + m.id;
-        if (!m_pinnedTermuxApps.contains(appId)) continue;
-
-        auto* iconWidget = new DesktopAppIcon(appId, m.name, m_desktop, "tapp", m.iconCode, m.iconColor);
-        iconWidget->setCustomIconPath(resolveAppIconPath(appId));
-        iconWidget->setSelected(m_selectedKeys.contains(appId));
-        iconWidget->onSelectToggle = [this, appId](bool) {
-            closeStartMenu();
-            toggleDesktopIconSelection(appId);
-        };
-        iconWidget->onClicked = [this, appId]() {
-            closeStartMenu();
-            clearDesktopSelection();
-            launchApp(findAppSpec(appId));
-        };
-        iconWidget->onDropped = [this, iconWidget](const QPoint& pt) { handleIconDropped(iconWidget, pt); };
-        iconWidget->onContextMenu = [this, m, appId, iconWidget](const QPoint& globalPos) {
-            closeStartMenu();
-            QPointer<DesktopAppIcon> safeIcon(iconWidget);
-            QMenu menu(this);
-            menu.setStyleSheet(desktopMenuStyle());
-            QAction* actOpen = menu.addAction("Open " + m.name);
-            QAction* actMore = menu.addAction("More Settings...");
-            menu.addSeparator();
-            QAction* actUnpin = menu.addAction("Unpin from Desktop");
-            QAction* chosen = menu.exec(globalPos);
-            clearDesktopSelection();
-            if (safeIcon) {
-                QEvent leaveEv(QEvent::Leave);
-                QApplication::sendEvent(safeIcon, &leaveEv);
-                safeIcon->update();
-            }
-            if (chosen == actOpen) launchApp(findAppSpec(appId));
-            else if (chosen == actMore) openAppSettingsDialog(findAppSpec(appId));
-            else if (chosen == actUnpin) {
-                m_pinnedTermuxApps.remove(appId);
-                rebuildDesktopIcons();
-                scheduleSaveConfig();
-            }
-        };
-        m_desktopIcons.push_back(iconWidget);
+        QString id = "termux:" + m.id;
+        if (!m_pinnedTermuxApps.contains(id)) continue;
+        addAppIcon(id, m.name, "tapp", m.iconCode, m.iconColor, "Unpin",
+                   [this, id]() { m_pinnedTermuxApps.remove(id); });
     }
 
-    QDir deskDir(activeDesktopDir());
-    QFileInfoList entries = deskDir.entryInfoList(
-        QDir::AllEntries | QDir::NoDotAndDotDot,
-        QDir::DirsFirst | QDir::IgnoreCase | QDir::Name);
+    QDir desk(activeDesktopDir());
+    for (const QFileInfo& fi : desk.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::DirsFirst | QDir::IgnoreCase | QDir::Name)) {
+        QString key = "file:" + fi.fileName();
+        QString full = fi.absoluteFilePath();
+        QString kind = fi.isDir() ? "file_folder" : "file_doc";
+        QString badge = fi.isDir() ? "" : fi.suffix().toUpper();
 
-    for (const QFileInfo& info : entries) {
-        QString key = "file:" + info.fileName();
-        QString fullPath = info.absoluteFilePath();
-        bool isDir = info.isDir();
-        QString kind = isDir ? "file_folder" : "file_doc";
-        QString badge = isDir ? "" : info.suffix().toUpper();
-
-        m_fileIconPaths.insert(key, fullPath);
-        auto* iconWidget = new DesktopAppIcon(key, info.fileName(), m_desktop, kind, badge);
-        iconWidget->setCustomIconPath(resolveAppIconPath(kind));
-        iconWidget->setSelected(m_selectedKeys.contains(key));
-        iconWidget->onSelectToggle = [this, key](bool) {
+        m_fileIconPaths.insert(key, full);
+        auto* ic = new DesktopAppIcon(key, fi.fileName(), m_desktop, kind, badge);
+        ic->setCustomIconPath(resolveAppIconPath(kind));
+        ic->setSelected(m_selectedKeys.contains(key));
+        ic->onSelectToggle = [this, key](bool) { closeStartMenu(); toggleDesktopIconSelection(key); };
+        ic->onClicked = [this, full]() { closeStartMenu(); clearDesktopSelection(); openDesktopPath(full); };
+        ic->onDropped = [this, ic](const QPoint& pt) { handleIconDropped(ic, pt); };
+        ic->onContextMenu = [this, full, key, ic](const QPoint& gpos) {
             closeStartMenu();
-            toggleDesktopIconSelection(key);
-        };
-        iconWidget->onClicked = [this, fullPath]() {
-            closeStartMenu();
+            QPointer<DesktopAppIcon> safe(ic);
+            showDesktopFileMenu(full, key, gpos);
             clearDesktopSelection();
-            openDesktopPath(fullPath);
-        };
-        iconWidget->onDropped = [this, iconWidget](const QPoint& pt) { handleIconDropped(iconWidget, pt); };
-        iconWidget->onContextMenu = [this, fullPath, key, iconWidget](const QPoint& globalPos) {
-            closeStartMenu();
-            QPointer<DesktopAppIcon> safeIcon(iconWidget);
-            showDesktopFileMenu(fullPath, key, globalPos);
-            clearDesktopSelection();
-            if (safeIcon) {
-                QEvent leaveEv(QEvent::Leave);
-                QApplication::sendEvent(safeIcon, &leaveEv);
-                safeIcon->update();
+            if (safe) {
+                QEvent ev(QEvent::Leave);
+                QApplication::sendEvent(safe, &ev);
+                safe->update();
             }
         };
-        m_desktopIcons.push_back(iconWidget);
+        m_desktopIcons.push_back(ic);
     }
 
     layoutDesktopIcons();
@@ -438,43 +291,37 @@ void DesktopShell::rebuildDesktopIcons() {
 }
 
 void DesktopShell::openDesktopPath(const QString& target) {
-    QFileInfo info(target);
-    if (!info.exists()) { rebuildDesktopIcons(); return; }
-    if (info.isDir()) { launchApp(findAppSpec("file_manager"), info.absoluteFilePath()); return; }
-    QString ext = info.suffix().toLower();
+    QFileInfo fi(target);
+    if (!fi.exists()) { rebuildDesktopIcons(); return; }
+    if (fi.isDir()) { launchApp(findAppSpec("file_manager"), fi.absoluteFilePath()); return; }
+
+    QString ext = fi.suffix().toLower();
     if (ext == "tapp" || ext == "so" || ext == "appimage" || ext == "deb") {
-        launchApp(findAppSpec("installer"), info.absoluteFilePath());
+        launchApp(findAppSpec("installer"), fi.absoluteFilePath());
         return;
     }
     if (MediaViewerWidget::isImageExtension(ext) || MediaViewerWidget::isVideoExtension(ext)) {
-        launchApp(findAppSpec("media_viewer"), info.absoluteFilePath());
+        launchApp(findAppSpec("media_viewer"), fi.absoluteFilePath());
         return;
     }
-    if (ext == "tos") {
-        runScriptFile(info.absoluteFilePath());
-        return;
-    }
-    if (CodeEditorWidget::isCodeExtension(ext)) {
-        launchApp(findAppSpec("code_editor"), info.absoluteFilePath());
-        return;
-    }
-    QDesktopServices::openUrl(QUrl::fromLocalFile(info.absoluteFilePath()));
+    if (ext == "tos") { runScriptFile(fi.absoluteFilePath()); return; }
+    if (CodeEditorWidget::isCodeExtension(ext)) { launchApp(findAppSpec("code_editor"), fi.absoluteFilePath()); return; }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(fi.absoluteFilePath()));
 }
 
 void DesktopShell::createDesktopFile(const QString& defaultExt, const QString& defaultName, const QString& templateText) {
     bool ok = false;
-    QString name = QInputDialog::getText(this, "New Desktop File", "File name:", QLineEdit::Normal, defaultName, &ok);
-    name = name.trimmed();
-    if (!ok || name.isEmpty()) return;
-    if (name.contains('/') || name == "." || name == "..") return;
+    QString name = sanitizeSingleLine(
+        QInputDialog::getText(this, "New File", "File name:", QLineEdit::Normal, defaultName, &ok), 120);
+    if (!ok || name.isEmpty() || name.contains('/') || name.contains('\\') || name == "." || name == "..") return;
     if (!defaultExt.isEmpty() && !name.contains('.')) name += "." + defaultExt;
 
-    QString fullPath = QDir(activeDesktopDir()).filePath(name);
-    if (QFileInfo::exists(fullPath)) {
-        QMessageBox::warning(this, "File Exists", "'" + name + "' already exists on Desktop.");
+    QString full = QDir(activeDesktopDir()).filePath(name);
+    if (QFileInfo::exists(full)) {
+        QMessageBox::warning(this, "File Exists", "'" + name + "' already exists.");
         return;
     }
-    QFile f(fullPath);
+    QFile f(full);
     if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
         if (!templateText.isEmpty()) f.write(templateText.toUtf8());
         f.close();
@@ -484,9 +331,9 @@ void DesktopShell::createDesktopFile(const QString& defaultExt, const QString& d
 
 void DesktopShell::createDesktopFolder() {
     bool ok = false;
-    QString name = QInputDialog::getText(this, "New Desktop Folder", "Folder name:", QLineEdit::Normal, "", &ok);
-    name = name.trimmed();
-    if (!ok || name.isEmpty() || name.contains('/')) return;
+    QString name = sanitizeSingleLine(
+        QInputDialog::getText(this, "New Folder", "Folder name:", QLineEdit::Normal, "", &ok), 120);
+    if (!ok || name.isEmpty() || name.contains('/') || name.contains('\\') || name == "." || name == "..") return;
     if (QDir(activeDesktopDir()).mkdir(name)) rebuildDesktopIcons();
 }
 
@@ -498,86 +345,88 @@ void DesktopShell::pasteToDesktop() {
 }
 
 void DesktopShell::showDesktopFileMenu(const QString& fullPath, const QString& key, const QPoint& globalPos) {
-    QFileInfo info(fullPath);
-    if (!info.exists()) { rebuildDesktopIcons(); return; }
+    QFileInfo fi(fullPath);
+    if (!fi.exists()) { rebuildDesktopIcons(); return; }
 
-    QStringList selFiles = selectedDesktopFilePaths();
-    if (selFiles.size() > 1 && m_selectedKeys.contains(key)) {
+    QStringList sel = selectedDesktopFilePaths();
+    if (sel.size() > 1 && m_selectedKeys.contains(key)) {
         QMenu menu(this);
         menu.setStyleSheet(desktopMenuStyle());
-        QAction* actCopy = menu.addAction(QString("Copy (%1 items)").arg(selFiles.size()));
-        QAction* actCut  = menu.addAction(QString("Cut (%1 items)").arg(selFiles.size()));
+        QAction* aCopy = menu.addAction(QString("Copy (%1)").arg(sel.size()));
+        QAction* aCut = menu.addAction(QString("Cut (%1)").arg(sel.size()));
         menu.addSeparator();
-        QAction* actDel  = menu.addAction(QString("Delete (%1 items)").arg(selFiles.size()));
-        QAction* chosen = menu.exec(globalPos);
-        if (chosen == actCopy) copySelectedDesktopFiles(false);
-        else if (chosen == actCut) copySelectedDesktopFiles(true);
-        else if (chosen == actDel) deleteSelectedDesktopFiles();
+        QAction* aDel = menu.addAction(QString("Delete (%1)").arg(sel.size()));
+        QAction* pick = menu.exec(globalPos);
+        if (pick == aCopy) copySelectedDesktopFiles(false);
+        else if (pick == aCut) copySelectedDesktopFiles(true);
+        else if (pick == aDel) deleteSelectedDesktopFiles();
         return;
     }
 
     QMenu menu(this);
     menu.setStyleSheet(desktopMenuStyle());
+    QAction* aOpen = menu.addAction("Open");
+    QHash<QAction*, QString> owMap;
+    QAction* aCustom = nullptr;
 
-    QAction* actOpen = menu.addAction("Open");
-    QHash<QAction*, QString> openWithMap;
-    QAction* actOpenWithCustom = nullptr;
-    if (!info.isDir()) {
-        QMenu* owMenu = menu.addMenu("Open With");
-        owMenu->setStyleSheet(desktopMenuStyle());
-        openWithMap.insert(owMenu->addAction("Media Studio"), "media_viewer");
-        openWithMap.insert(owMenu->addAction("Code Editor"), "code_editor");
-        QString extLow = info.suffix().toLower();
-        if (extLow == "appimage" || extLow == "deb" || extLow == "tapp" || extLow == "so") {
-            openWithMap.insert(owMenu->addAction("Installer"), "installer");
+    if (!fi.isDir()) {
+        QMenu* ow = menu.addMenu("Open With");
+        ow->setStyleSheet(desktopMenuStyle());
+        owMap.insert(ow->addAction("Media Studio"), "media_viewer");
+        owMap.insert(ow->addAction("Code Editor"), "code_editor");
+        QString ext = fi.suffix().toLower();
+        if (ext == "appimage" || ext == "deb" || ext == "tapp" || ext == "so") {
+            owMap.insert(ow->addAction("Installer"), "installer");
         }
-        bool addedSep = false;
+        bool sep = false;
         for (const AppSpec& a : allStartMenuApps()) {
             if (!a.id.startsWith("linux:") && !a.id.startsWith("termux:")) continue;
-            if (!addedSep) { owMenu->addSeparator(); addedSep = true; }
-            openWithMap.insert(owMenu->addAction(a.name), a.id);
+            if (!sep) { ow->addSeparator(); sep = true; }
+            owMap.insert(ow->addAction(a.name), a.id);
         }
-        owMenu->addSeparator();
-        actOpenWithCustom = owMenu->addAction("Custom Command...");
+        ow->addSeparator();
+        aCustom = ow->addAction("Custom Command...");
     }
-    QAction* actEdit = info.isDir() ? nullptr : menu.addAction("Edit in Code Editor");
-    QString lowExt = info.suffix().toLower();
-    QAction* actInstall = (lowExt == "tapp" || lowExt == "so" || lowExt == "appimage" || lowExt == "deb")
-        ? menu.addAction("Install via Installer...") : nullptr;
-    QAction* actPackage = (info.suffix().toLower() == "tos")
-        ? menu.addAction("Package as Verified App (.tapp)...") : nullptr;
-    menu.addSeparator();
-    QAction* actCopy = menu.addAction("Copy");
-    QAction* actCut = menu.addAction("Cut");
-    menu.addSeparator();
-    QAction* actRename = menu.addAction("Rename");
-    QAction* actDelete = menu.addAction("Delete");
 
-    QAction* chosen = menu.exec(globalPos);
-    if (!chosen) return;
-    if (chosen == actOpen) openDesktopPath(fullPath);
-    else if (openWithMap.contains(chosen)) launchApp(findAppSpec(openWithMap.value(chosen)), fullPath);
-    else if (actOpenWithCustom && chosen == actOpenWithCustom) openFileWithCustomCommand(fullPath);
-    else if (actEdit && chosen == actEdit) launchApp(findAppSpec("code_editor"), fullPath);
-    else if (actInstall && chosen == actInstall) launchApp(findAppSpec("installer"), fullPath);
-    else if (actPackage && chosen == actPackage) launchApp(findAppSpec("installer"));
-    else if (chosen == actCopy) OSClipboard::copyPath(fullPath, false);
-    else if (chosen == actCut) OSClipboard::copyPath(fullPath, true);
-    else if (chosen == actRename) {
+    QString ext = fi.suffix().toLower();
+    QAction* aEdit = fi.isDir() ? nullptr : menu.addAction("Edit");
+    QAction* aInst = (ext == "tapp" || ext == "so" || ext == "appimage" || ext == "deb") ? menu.addAction("Install...") : nullptr;
+    QAction* aPkg = (ext == "tos") ? menu.addAction("Package (.tapp)...") : nullptr;
+    menu.addSeparator();
+    QAction* aCopy = menu.addAction("Copy");
+    QAction* aCut = menu.addAction("Cut");
+    menu.addSeparator();
+    QAction* aRen = menu.addAction("Rename");
+    QAction* aDel = menu.addAction("Delete");
+
+    QAction* pick = menu.exec(globalPos);
+    if (!pick) return;
+
+    if (pick == aOpen) openDesktopPath(fullPath);
+    else if (owMap.contains(pick)) launchApp(findAppSpec(owMap.value(pick)), fullPath);
+    else if (aCustom && pick == aCustom) openFileWithCustomCommand(fullPath);
+    else if (aEdit && pick == aEdit) launchApp(findAppSpec("code_editor"), fullPath);
+    else if (aInst && pick == aInst) launchApp(findAppSpec("installer"), fullPath);
+    else if (aPkg && pick == aPkg) launchApp(findAppSpec("installer"));
+    else if (pick == aCopy) OSClipboard::copyPath(fullPath, false);
+    else if (pick == aCut) OSClipboard::copyPath(fullPath, true);
+    else if (pick == aRen) {
         bool ok = false;
-        QString newName = QInputDialog::getText(this, "Rename", "New name:", QLineEdit::Normal, info.fileName(), &ok);
-        newName = newName.trimmed();
-        if (!ok || newName.isEmpty() || newName == info.fileName() || newName.contains('/')) return;
-        if (QFile::rename(fullPath, info.absolutePath() + "/" + newName)) {
+        QString next = sanitizeSingleLine(
+            QInputDialog::getText(this, "Rename", "New name:", QLineEdit::Normal, fi.fileName(), &ok), 120);
+        if (!ok || next.isEmpty() || next == fi.fileName() || next.contains('/') || next.contains('\\') || next == "." || next == "..") return;
+        if (QFile::rename(fullPath, fi.absolutePath() + "/" + next)) {
             if (m_iconGridPos.contains(key)) {
-                m_iconGridPos["file:" + newName] = m_iconGridPos.take(key);
+                m_iconGridPos["file:" + next] = m_iconGridPos.take(key);
                 scheduleSaveConfig();
             }
             rebuildDesktopIcons();
         }
-    } else if (chosen == actDelete) {
-        if (QMessageBox::question(this, "Confirm Delete", "Permanently delete '" + info.fileName() + "'?") == QMessageBox::Yes) {
-            bool ok = info.isDir() ? QDir(fullPath).removeRecursively() : QFile::remove(fullPath);
+    } else if (pick == aDel) {
+        QString prompt = "Delete '" + sanitizeSingleLine(fi.fileName(), 60) + "'?";
+        if (QMessageBox::question(this, "Confirm Delete", prompt,
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
+            bool ok = fi.isDir() ? QDir(fullPath).removeRecursively() : QFile::remove(fullPath);
             if (ok) {
                 m_iconGridPos.remove(key);
                 scheduleSaveConfig();

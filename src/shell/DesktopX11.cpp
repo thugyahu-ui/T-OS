@@ -18,21 +18,21 @@ void DesktopShell::reclaimX11Focus(QWidget* targetWin) {
     if (m_x11Embeds.isEmpty() && !isStandaloneOS()) return;
     QWidget* top = (targetWin && targetWin->window()) ? targetWin->window() : static_cast<QWidget*>(this);
     if (!top || !top->isVisible()) top = this;
-    Window targetXid = static_cast<Window>(top->winId());
-    if (targetXid == 0) return;
+    Window xid = static_cast<Window>(top->winId());
+    if (xid == 0) return;
 
     Display* dpy = X11AppContainer::sharedDisplay();
     if (!dpy) return;
 
-    Window curFocus = 0;
-    int revert = 0;
-    XGetInputFocus(dpy, &curFocus, &revert);
-    if (curFocus == targetXid) return;
+    Window cur = 0;
+    int rev = 0;
+    XGetInputFocus(dpy, &cur, &rev);
+    if (cur == xid) return;
 
     XErrorHandler prev = XSetErrorHandler(ignoreX11FocusError);
     XWindowAttributes attr{};
-    if (XGetWindowAttributes(dpy, targetXid, &attr) && attr.map_state == IsViewable) {
-        XSetInputFocus(dpy, targetXid, RevertToParent, CurrentTime);
+    if (XGetWindowAttributes(dpy, xid, &attr) && attr.map_state == IsViewable) {
+        XSetInputFocus(dpy, xid, RevertToParent, CurrentTime);
         XFlush(dpy);
     }
     XSetErrorHandler(prev);
@@ -40,10 +40,8 @@ void DesktopShell::reclaimX11Focus(QWidget* targetWin) {
 
 QSet<Window> DesktopShell::alreadyEmbeddedX11Windows() const {
     QSet<Window> s;
-    for (auto* embed : m_x11Embeds) {
-        if (embed && embed->embeddedWindowId() != 0) {
-            s.insert(embed->embeddedWindowId());
-        }
+    for (auto* emb : m_x11Embeds) {
+        if (emb && emb->embeddedWindowId() != 0) s.insert(emb->embeddedWindowId());
     }
     return s;
 }
@@ -51,8 +49,7 @@ QSet<Window> DesktopShell::alreadyEmbeddedX11Windows() const {
 bool DesktopShell::isPidSharedByOtherEmbed(OSWindow* selfWin, pid_t pid) const {
     if (pid <= 1) return false;
     for (auto it = m_x11Embeds.constBegin(); it != m_x11Embeds.constEnd(); ++it) {
-        if (it.key() == selfWin || !it.value()) continue;
-        if (it.value()->attachedPid() == pid) return true;
+        if (it.key() != selfWin && it.value() && it.value()->attachedPid() == pid) return true;
     }
     return false;
 }
@@ -70,99 +67,83 @@ void DesktopShell::scheduleEmbeddedX11Masks(bool restack) {
             updateEmbeddedX11Masks(doRestack);
         });
     }
-    if (!m_x11MaskTimer->isActive()) {
-        m_x11MaskTimer->start();
-    }
+    if (!m_x11MaskTimer->isActive()) m_x11MaskTimer->start();
 }
 
 void DesktopShell::updateEmbeddedX11Masks(bool restack) {
     if (m_x11Embeds.isEmpty() || !m_desktop) return;
     const QObjectList& kids = m_desktop->children();
 
-    const bool fullOverlayActive =
+    const bool fullOverlay =
         (m_snipOverlay && m_snipOverlay->isVisible()) ||
         (m_shotFlash && m_shotFlash->isVisible()) ||
         (m_loginOverlay && m_loginOverlay->isVisible()) ||
         (m_bootScreen && m_bootScreen->isVisible());
 
-    if (restack && !fullOverlayActive) {
+    if (restack && !fullOverlay) {
         for (int i = 0; i < kids.size(); ++i) {
             auto* win = dynamic_cast<OSWindow*>(kids[i]);
             if (!win || win->isMinimized || !win->isVisible()) continue;
-            auto* embed = m_x11Embeds.value(win, nullptr);
-            if (embed && embed->isEmbedded()) {
-                embed->raiseNativeWindow();
-            }
+            if (auto* emb = m_x11Embeds.value(win, nullptr); emb && emb->isEmbedded()) emb->raiseNativeWindow();
         }
     }
 
     for (auto it = m_x11Embeds.begin(); it != m_x11Embeds.end(); ++it) {
         OSWindow* win = it.key();
-        X11AppContainer* embed = it.value();
-        if (!win || !embed) continue;
+        X11AppContainer* emb = it.value();
+        if (!win || !emb) continue;
 
-        const bool wantVis = !fullOverlayActive && !win->isMinimized && win->isVisible();
-        const bool hadVis = m_x11LastVisible.contains(embed) && m_x11LastVisible.value(embed);
+        bool wantVis = !fullOverlay && !win->isMinimized && win->isVisible();
+        bool hadVis = m_x11LastVisible.contains(emb) && m_x11LastVisible.value(emb);
         if (!wantVis) {
-            if (!m_x11LastVisible.contains(embed) || hadVis) {
-                embed->setEmbeddedVisible(false);
-                m_x11LastVisible.insert(embed, false);
+            if (!m_x11LastVisible.contains(emb) || hadVis) {
+                emb->setEmbeddedVisible(false);
+                m_x11LastVisible.insert(emb, false);
             }
             continue;
         }
-        if (!m_x11LastVisible.contains(embed) || !hadVis) {
-            embed->syncPosition();
-            embed->setEmbeddedVisible(true);
-            m_x11LastVisible.insert(embed, true);
-            m_x11LastClip.remove(embed);
+        if (!m_x11LastVisible.contains(emb) || !hadVis) {
+            emb->syncPosition();
+            emb->setEmbeddedVisible(true);
+            m_x11LastVisible.insert(emb, true);
+            m_x11LastClip.remove(emb);
         }
 
-        QRegion vis(embed->rect());
+        QRegion vis(emb->rect());
         int winIdx = kids.indexOf(win);
 
-        auto subtractWidget = [&](QWidget* occluder) {
-            if (!occluder || !occluder->isVisible() || occluder == win) return;
-            QPoint topLeft = embed->mapFrom(m_desktop, occluder->pos());
-            QRect occRect(topLeft, occluder->size());
-            if (occRect.intersects(embed->rect())) {
-                vis -= occRect;
-            }
+        auto clipOut = [&](QWidget* occ) {
+            if (!occ || !occ->isVisible() || occ == win) return;
+            QRect r(emb->mapFrom(m_desktop, occ->pos()), occ->size());
+            if (r.intersects(emb->rect())) vis -= r;
         };
 
         for (int i = winIdx + 1; i < kids.size(); ++i) {
-            if (auto* otherWin = dynamic_cast<OSWindow*>(kids[i])) {
-                if (m_windows.contains(otherWin) && !otherWin->isMinimized && otherWin->isVisible()) {
-                    subtractWidget(otherWin);
-                }
+            if (auto* ow = dynamic_cast<OSWindow*>(kids[i])) {
+                if (m_windows.contains(ow) && !ow->isMinimized && ow->isVisible()) clipOut(ow);
             }
         }
-        if (m_startMenu && m_startMenu->isVisible()) subtractWidget(m_startMenu);
-        if (m_controlPopup && m_controlPopup->isVisible()) subtractWidget(m_controlPopup);
-        if (m_taskbar && m_taskbar->isVisible()) subtractWidget(m_taskbar);
-        if (m_sharePrompt && m_sharePrompt->isVisible()) subtractWidget(m_sharePrompt);
-        if (m_shareNotif && m_shareNotif->isVisible()) subtractWidget(m_shareNotif);
-        if (m_shareBar && m_shareBar->isVisible()) subtractWidget(m_shareBar);
-        if (m_shotToast && m_shotToast->isVisible()) subtractWidget(m_shotToast);
+        for (QWidget* ov : QList<QWidget*>{m_startMenu, m_controlPopup, m_taskbar, m_sharePrompt, m_shareNotif, m_shareBar, m_shotToast}) {
+            clipOut(ov);
+        }
 
-        if (!m_x11LastClip.contains(embed) || m_x11LastClip.value(embed) != vis) {
-            embed->setVisibleClipRegion(vis);
-            m_x11LastClip.insert(embed, vis);
+        if (!m_x11LastClip.contains(emb) || m_x11LastClip.value(emb) != vis) {
+            emb->setVisibleClipRegion(vis);
+            m_x11LastClip.insert(emb, vis);
         }
     }
 }
 
 void DesktopShell::startX11WindowCatcher() {
-    const bool isX11 = QGuiApplication::platformName().contains("xcb", Qt::CaseInsensitive)
-                    || !qEnvironmentVariableIsEmpty("DISPLAY");
+    bool isX11 = QGuiApplication::platformName().contains("xcb", Qt::CaseInsensitive)
+              || !qEnvironmentVariableIsEmpty("DISPLAY");
     if (!isX11 || m_x11CatcherTimer) return;
 
     m_knownX11Windows = X11AppContainer::snapshotTopLevelWindows();
     m_knownX11Windows.insert(static_cast<Window>(winId()));
 
     X11AppContainer::ensureX11EventMonitor();
-    X11AppContainer::onRootMapNotify() = [this]() {
-        pollExternalX11Windows();
-    };
+    X11AppContainer::onRootMapNotify() = [this]() { pollExternalX11Windows(); };
 
     m_x11CatcherTimer = new QTimer(this);
     connect(m_x11CatcherTimer, &QTimer::timeout, this, &DesktopShell::pollExternalX11Windows);
@@ -171,31 +152,26 @@ void DesktopShell::startX11WindowCatcher() {
 
 void DesktopShell::pollExternalX11Windows() {
     X11AppContainer::pruneDeadWindows(m_knownX11Windows);
-    Window selfWin = static_cast<Window>(winId());
-    m_knownX11Windows.insert(selfWin);
+    Window self = static_cast<Window>(winId());
+    m_knownX11Windows.insert(self);
     if (m_pendingX11Launches > 0) return;
-    QSet<Window> ignoreSet = m_knownX11Windows;
-    QSet<pid_t> embeddedPids;
-    ignoreSet.insert(selfWin);
-    for (auto* embed : m_x11Embeds) {
-        if (!embed) continue;
-        if (embed->embeddedWindowId() != 0) {
-            ignoreSet.insert(embed->embeddedWindowId());
-        }
-        if (embed->attachedPid() > 1) {
-            embeddedPids.insert(embed->attachedPid());
-        }
+
+    QSet<Window> ignore = m_knownX11Windows;
+    QSet<pid_t> pids;
+    for (auto* emb : m_x11Embeds) {
+        if (!emb) continue;
+        if (emb->embeddedWindowId() != 0) ignore.insert(emb->embeddedWindowId());
+        if (emb->attachedPid() > 1) pids.insert(emb->attachedPid());
     }
 
-    QVector<Window> fresh = X11AppContainer::findNewExternalWindows(selfWin, ignoreSet, embeddedPids);
-    for (Window w : fresh) {
+    for (Window w : X11AppContainer::findNewExternalWindows(self, ignore, pids)) {
         m_knownX11Windows.insert(w);
         adoptExternalX11Window(w);
     }
 }
 
 void DesktopShell::adoptExternalX11Window(Window xid) {
-    QString title = X11AppContainer::getWindowTitle(xid);
+    QString title = sanitizeSingleLine(X11AppContainer::getWindowTitle(xid), 64);
     if (title.isEmpty()) title = "X11 App";
 
     QSize nat = X11AppContainer::getWindowSize(xid);
@@ -204,173 +180,73 @@ void DesktopShell::adoptExternalX11Window(Window xid) {
 
     AppSpec spec{
         QString("x11:%1").arg(static_cast<qulonglong>(xid)),
-        title,
-        title.left(3).toUpper(),
-        w, h,
-        "Linux Apps",
-        "#0ea5e9"
+        title, title.left(3).toUpper(), w, h, "Linux Apps", "#0ea5e9"
     };
 
-    auto* win = createEmbeddedX11Window(spec);
-    auto* embed = m_x11Embeds.value(win, nullptr);
-    if (embed) {
-        embed->attachToWindow(xid);
-    }
+    OSWindow* win = createEmbeddedX11Window(spec);
+    if (auto* emb = m_x11Embeds.value(win, nullptr)) emb->attachToWindow(xid);
     updateEmbeddedX11Masks();
 }
 
 OSWindow* DesktopShell::createEmbeddedX11Window(const AppSpec& spec, const AppOverrideConfig* ov,
                                                 std::function<void()> onLaunchSettled) {
-    AppSpec finalSpec = spec;
-    if (ov && ov->winWidth >= 320) finalSpec.width = ov->winWidth;
-    if (ov && ov->winHeight >= 240) finalSpec.height = ov->winHeight;
+    AppSpec s = spec;
+    if (ov && ov->winWidth >= 320) s.width = ov->winWidth;
+    if (ov && ov->winHeight >= 240) s.height = ov->winHeight;
 
-    auto* win = new OSWindow(finalSpec, m_theme, m_desktop);
-    win->setCustomIconPath(resolveAppIconPath(finalSpec.id));
+    auto* win = new OSWindow(s, m_theme, m_desktop);
+    win->setCustomIconPath(resolveAppIconPath(s.id));
     win->sharedBackdropProvider = [this]() -> const QPixmap* { return &m_blurredBackdrop; };
     win->workAreaProvider = [this]() { return desktopWorkArea(); };
+    placeWindow(win, 140, 30, 360, 260);
 
-    QRect work = desktopWorkArea();
-    int maxW = qMax(360, work.width() - 32);
-    int maxH = qMax(260, work.height() - 32);
-    if (win->width() > maxW || win->height() > maxH) {
-        win->resize(qMin(win->width(), maxW), qMin(win->height(), maxH));
-    }
+    auto* lay = new QVBoxLayout(win->contentWidget());
+    lay->setContentsMargins(0, 0, 0, 0);
 
-    int off = (m_cascade++ % 6) * 24;
-    int x = qBound(16, 140 + off, qMax(16, work.width() - win->width() - 16));
-    int y = qBound(16, 30 + off, qMax(16, work.height() - win->height() - 16));
-    win->move(x, y);
-
-    auto* contentLay = new QVBoxLayout(win->contentWidget());
-    contentLay->setContentsMargins(0, 0, 0, 0);
-
-    auto* embed = new X11AppContainer(win->contentWidget());
+    auto* emb = new X11AppContainer(win->contentWidget());
     QPointer<OSWindow> safeWin(win);
-    embed->onProcessExited = [safeWin]() {
-        if (safeWin) safeWin->closeWindow();
-    };
-    embed->onEmbedded = [this, safeWin, onLaunchSettled]() {
+    emb->onProcessExited = [safeWin]() { if (safeWin) safeWin->closeWindow(); };
+    emb->onEmbedded = [this, safeWin, onLaunchSettled]() {
         if (onLaunchSettled) onLaunchSettled();
         if (safeWin && m_x11Embeds.contains(safeWin)) {
-            X11AppContainer* emb = m_x11Embeds.value(safeWin);
-            Window xid = emb->embeddedWindowId();
-            if (xid != 0) m_knownX11Windows.insert(xid);
-            m_x11LastClip.remove(emb);
-            m_x11LastVisible.remove(emb);
-            emb->syncPosition();
+            X11AppContainer* e = m_x11Embeds.value(safeWin);
+            if (Window xid = e->embeddedWindowId(); xid != 0) m_knownX11Windows.insert(xid);
+            m_x11LastClip.remove(e);
+            m_x11LastVisible.remove(e);
+            e->syncPosition();
         }
         updateEmbeddedX11Masks();
     };
-    embed->onNativeFocus = [this, safeWin]() {
-        if (safeWin && !safeWin->isMinimized && safeWin != m_activeWin) {
-            safeWin->focusWindow();
-        }
+    emb->onNativeFocus = [this, safeWin]() {
+        if (safeWin && !safeWin->isMinimized && safeWin != m_activeWin) safeWin->focusWindow();
     };
-    embed->onEarlyExitNoWindow = [this, safeWin, specId = finalSpec.id]() {
+    emb->onEarlyExitNoWindow = [this, safeWin, specId = s.id]() {
         if (!safeWin) return;
-        for (OSWindow* existing : m_windows) {
-            if (existing != safeWin && existing->spec.id == specId) {
+        for (OSWindow* ex : m_windows) {
+            if (ex != safeWin && ex->spec.id == specId) {
                 safeWin->closeWindow();
-                existing->focusWindow();
+                ex->focusWindow();
                 return;
             }
         }
     };
-    contentLay->addWidget(embed);
-    m_x11Embeds.insert(win, embed);
+    lay->addWidget(emb);
+    m_x11Embeds.insert(win, emb);
 
-    auto* tbBtn = new QPushButton(finalSpec.name);
-    tbBtn->setCursor(Qt::PointingHandCursor);
-    connect(tbBtn, &QPushButton::clicked, this, [this, win]() {
-        closeStartMenu();
-        if (win->isMinimized) win->restore();
-        else if (win == m_activeWin) win->minimize();
-        else win->focusWindow();
-    });
-    m_taskbarAppsLayout->insertWidget(m_windows.size(), tbBtn);
-    m_taskbarBtns.insert(win, tbBtn);
-
-    win->onBeforeClose = [this, win, embed, onLaunchSettled]() {
-        if (onLaunchSettled) onLaunchSettled();
-        Window oldXid = embed->embeddedWindowId();
-        if (oldXid != 0) m_knownX11Windows.remove(oldXid);
-        bool killProc = !isPidSharedByOtherEmbed(win, embed->attachedPid());
-        embed->stopAttached(killProc);
-    };
-    win->onVisibilityChanged = [this, embed](OSWindow*, bool) {
-        if (embed) m_x11LastVisible.remove(embed);
-        updateEmbeddedX11Masks();
-    };
-    win->onGeometryChanged = [this, embed](OSWindow*) {
-        if (embed) embed->syncPosition();
-        updateEmbeddedX11Masks(false);
-    };
-    win->onFocus = [this, embed](OSWindow* w) {
-        m_activeWin = w;
-        for (OSWindow* item : m_windows) item->setActiveStyle(item == w);
-        if (m_taskbar) m_taskbar->raise();
-        refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
-        if (embed && embed->isEmbedded()) embed->focusNativeWindow();
-    };
-    win->onMinimize = [this](OSWindow* w) {
-        if (m_activeWin == w) m_activeWin = nullptr;
-        refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
-        reclaimX11Focus(this);
-    };
-    win->onClose = [this, embed, onLaunchSettled](OSWindow* w) {
-        if (onLaunchSettled) onLaunchSettled();
-        Window oldXid = embed->embeddedWindowId();
-        if (oldXid != 0) m_knownX11Windows.remove(oldXid);
-        bool killProc = !isPidSharedByOtherEmbed(w, embed->attachedPid());
-        m_x11Embeds.remove(w);
-        m_x11LastClip.remove(embed);
-        m_x11LastVisible.remove(embed);
-        embed->stopAttached(killProc);
-        m_windows.removeOne(w);
-        if (auto* btn = m_taskbarBtns.take(w)) {
-            m_taskbarAppsLayout->removeWidget(btn);
-            btn->deleteLater();
-        }
-        if (m_activeWin == w) {
-            m_activeWin = nullptr;
-            for (int i = m_windows.size() - 1; i >= 0; --i) {
-                if (!m_windows[i]->isMinimized) { m_activeWin = m_windows[i]; break; }
-            }
-        }
-        w->hide();
-        w->deleteLater();
-        if (m_activeWin) m_activeWin->setActiveStyle(true);
-        refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
-        if (!m_activeWin || !m_x11Embeds.contains(m_activeWin)) {
-            reclaimX11Focus(this);
-        }
-    };
-
-    m_windows.push_back(win);
-    win->focusWindow();
-    win->animateOpen();
-    if (m_taskbar) m_taskbar->raise();
-    updateEmbeddedX11Masks();
+    wireWindow(win, emb, onLaunchSettled);
     return win;
 }
 
 void DesktopShell::openFileWithCustomCommand(const QString& filePath) {
     bool ok = false;
     QString cmd = QInputDialog::getText(
-        this, "Open With Custom Command",
-        "Command to open '" + QFileInfo(filePath).fileName() + "':",
+        this, "Open With",
+        "Command for '" + sanitizeSingleLine(QFileInfo(filePath).fileName(), 48) + "':",
         QLineEdit::Normal, "", &ok).trimmed();
     if (!ok || cmd.isEmpty()) return;
 
-    AppSpec spec{
-        "x11:custom_" + QFileInfo(cmd.split(' ', Qt::SkipEmptyParts).first()).fileName(),
-        QFileInfo(cmd.split(' ', Qt::SkipEmptyParts).first()).fileName(),
-        "APP", 920, 620, "Utilities", "#0ea5e9"
-    };
+    QString bin = QFileInfo(cmd.split(' ', Qt::SkipEmptyParts).first()).fileName();
+    AppSpec spec{"x11:custom_" + bin, bin, "APP", 920, 620, "Utilities", "#0ea5e9"};
     AppOverrideConfig ov;
     ov.startupCommand = cmd;
     ov.embedInOS = true;
@@ -380,8 +256,8 @@ void DesktopShell::openFileWithCustomCommand(const QString& filePath) {
 QString DesktopShell::resolveShellBinary() {
     QString prefix = qEnvironmentVariable("PREFIX");
     if (!prefix.isEmpty()) {
-        QString termuxSh = QDir(prefix).filePath("bin/sh");
-        if (QFileInfo(termuxSh).isExecutable()) return termuxSh;
+        QString sh = QDir(prefix).filePath("bin/sh");
+        if (QFileInfo(sh).isExecutable()) return sh;
     }
     if (QFileInfo("/bin/sh").isExecutable()) return "/bin/sh";
     if (QFileInfo("/system/bin/sh").isExecutable()) return "/system/bin/sh";
@@ -393,41 +269,40 @@ QString DesktopShell::appLogPathFor(const QString& appId) const {
         return QDir(OSPath::sandboxRoot()).filePath(".appdata/" + appId.mid(6) + "/last_launch.log");
     }
     if (appId.startsWith("termux:") || appId.startsWith("x11:") || m_appOverrides.contains(appId)) {
-        QString safeId = TAppPackage::sanitizeId(appId);
-        return QDir(OSPath::sandboxRoot()).filePath(".appdata/" + safeId + "/last_launch.log");
+        return QDir(OSPath::sandboxRoot()).filePath(".appdata/" + TAppPackage::sanitizeId(appId) + "/last_launch.log");
     }
     return {};
 }
 
 std::function<void()> DesktopShell::beginPendingX11Launch() {
     ++m_pendingX11Launches;
-    auto released = std::make_shared<bool>(false);
-    auto releaseFn = [this, released]() {
-        if (*released) return;
-        *released = true;
+    auto done = std::make_shared<bool>(false);
+    auto release = [this, done]() {
+        if (*done) return;
+        *done = true;
         m_pendingX11Launches = qMax(0, m_pendingX11Launches - 1);
     };
-    QTimer::singleShot(12000, this, releaseFn);
-    return releaseFn;
+    QTimer::singleShot(12000, this, release);
+    return release;
 }
 
 void DesktopShell::launchCustomCommandApp(const AppSpec& spec, const AppOverrideConfig& ov, const QString& fileArg) {
     QString cmd = ov.startupCommand.trimmed();
     if (!ov.extraArgs.trimmed().isEmpty()) cmd += " " + ov.extraArgs.trimmed();
     if (!fileArg.isEmpty()) {
-        QString quoted = fileArg;
-        quoted.replace("'", "'\\''");
-        cmd += " '" + quoted + "'";
+        QString q = fileArg;
+        q.replace("'", "'\\''");
+        cmd += " '" + q + "'";
     }
 
-    QString display = qEnvironmentVariable("DISPLAY");
-    if (display.isEmpty()) display = ":0";
-    qputenv("DISPLAY", display.toUtf8());
+    QString disp = qEnvironmentVariable("DISPLAY");
+    if (disp.isEmpty()) disp = ":0";
+    qputenv("DISPLAY", disp.toUtf8());
     qputenv("QT_QPA_PLATFORM", "xcb");
     qputenv("GDK_BACKEND", "x11");
 
     QProcessEnvironment penv = QProcessEnvironment::systemEnvironment();
-    penv.insert("DISPLAY", display);
+    penv.insert("DISPLAY", disp);
     penv.insert("QT_QPA_PLATFORM", "xcb");
     penv.insert("GDK_BACKEND", "x11");
     for (const QString& tok : ov.envVars.split(' ', Qt::SkipEmptyParts)) {
@@ -435,25 +310,21 @@ void DesktopShell::launchCustomCommandApp(const AppSpec& spec, const AppOverride
         if (eq > 0) penv.insert(tok.left(eq), tok.mid(eq + 1));
     }
 
-    const bool hasShellOps = cmd.contains("&&") || cmd.contains("||") || cmd.contains(';') || cmd.contains('|');
-    const QStringList cmdTokens = cmd.split(' ', Qt::SkipEmptyParts);
-    const bool hasLeadingEnv = !cmdTokens.isEmpty() && cmdTokens.first().contains('=');
-    QString fullShellCmd = (hasShellOps || hasLeadingEnv) ? cmd : ("exec " + cmd);
+    bool shellOps = cmd.contains("&&") || cmd.contains("||") || cmd.contains(';') || cmd.contains('|');
+    QStringList toks = cmd.split(' ', Qt::SkipEmptyParts);
+    bool leadEnv = !toks.isEmpty() && toks.first().contains('=');
+    QString shCmd = (shellOps || leadEnv) ? cmd : ("exec " + cmd);
 
     QString logPath = appLogPathFor(spec.id);
-    if (!logPath.isEmpty()) {
-        QDir().mkpath(QFileInfo(logPath).absolutePath());
-    }
+    if (!logPath.isEmpty()) QDir().mkpath(QFileInfo(logPath).absolutePath());
 
-    const bool canEmbedX11 = ov.embedInOS &&
-        (QGuiApplication::platformName().contains("xcb", Qt::CaseInsensitive)
-         || !qEnvironmentVariableIsEmpty("DISPLAY"));
-
-    QSet<Window> preLaunch = canEmbedX11 ? X11AppContainer::snapshotTopLevelWindows() : QSet<Window>{};
+    bool canEmbed = ov.embedInOS &&
+        (QGuiApplication::platformName().contains("xcb", Qt::CaseInsensitive) || !qEnvironmentVariableIsEmpty("DISPLAY"));
+    QSet<Window> pre = canEmbed ? X11AppContainer::snapshotTopLevelWindows() : QSet<Window>{};
 
     QProcess proc;
     proc.setProgram(resolveShellBinary());
-    proc.setArguments({"-c", fullShellCmd});
+    proc.setArguments({"-c", shCmd});
     proc.setProcessEnvironment(penv);
     proc.setWorkingDirectory(OSPath::activeHome(m_theme.sandboxMode));
     if (!logPath.isEmpty()) {
@@ -461,35 +332,30 @@ void DesktopShell::launchCustomCommandApp(const AppSpec& spec, const AppOverride
         proc.setStandardErrorFile(logPath, QIODevice::Append);
     }
 
-    std::function<void()> releasePending = canEmbedX11 ? beginPendingX11Launch() : nullptr;
+    auto release = canEmbed ? beginPendingX11Launch() : nullptr;
     qint64 pid = 0;
-    bool ok = proc.startDetached(&pid);
-    if (!ok || pid <= 0) {
-        if (releasePending) releasePending();
-        QMessageBox::warning(this, "Launch Failed", "Could not start custom command:\n" + cmd);
+    if (!proc.startDetached(&pid) || pid <= 0) {
+        if (release) release();
+        QMessageBox::warning(this, "Launch Failed", "Could not start command:\n" + sanitizeSingleLine(cmd, 120));
         return;
     }
+    if (!canEmbed) return;
 
-    if (!canEmbedX11) return;
-
-    AppSpec embedSpec = spec;
-    if (!embedSpec.id.startsWith("x11:") && !embedSpec.id.startsWith("linux:") && !embedSpec.id.startsWith("termux:")) {
-        embedSpec.id = "x11:" + spec.id;
-    }
-    OSWindow* win = createEmbeddedX11Window(embedSpec, &ov, releasePending);
-    if (auto* embed = m_x11Embeds.value(win, nullptr)) {
-        embed->attachToPid(static_cast<pid_t>(pid), preLaunch, alreadyEmbeddedX11Windows());
+    AppSpec s = spec;
+    if (!s.id.startsWith("x11:") && !s.id.startsWith("linux:") && !s.id.startsWith("termux:")) s.id = "x11:" + spec.id;
+    OSWindow* win = createEmbeddedX11Window(s, &ov, release);
+    if (auto* emb = m_x11Embeds.value(win, nullptr)) {
+        emb->attachToPid(static_cast<pid_t>(pid), pre, alreadyEmbeddedX11Windows());
     }
 }
 
 void DesktopShell::runAutostartApps() {
     for (auto it = m_appOverrides.constBegin(); it != m_appOverrides.constEnd(); ++it) {
-        if (it.value().autostart) {
-            QString id = it.key();
-            QTimer::singleShot(300, this, [this, id]() {
-                launchApp(findAppSpec(id));
-            });
-        }
+        if (!it.value().autostart) continue;
+        QString id = it.key();
+        QTimer::singleShot(300, this, [this, id]() {
+            if (hasAppSpec(id)) launchApp(findAppSpec(id));
+        });
     }
 }
 
@@ -499,89 +365,120 @@ void DesktopShell::scanTermuxApps() {
     if (prefix.isEmpty() && qEnvironmentVariableIsSet("TERMUX_VERSION")) {
         prefix = "/data/data/com.termux/files/usr";
     }
-    if (prefix.isEmpty()) return;
 
-    QDir appsDir(QDir(prefix).filePath("share/applications"));
-    if (!appsDir.exists()) return;
+    QList<QPair<QString, QString>> scanRoots;
+    if (!prefix.isEmpty()) {
+        scanRoots.push_back({prefix, QDir(prefix).filePath("share/applications")});
+    } else {
+        scanRoots.push_back({"/usr", "/usr/share/applications"});
+        scanRoots.push_back({"/usr/local", "/usr/local/share/applications"});
+        scanRoots.push_back({QDir::home().filePath(".local"), QDir::home().filePath(".local/share/applications")});
+    }
 
-    for (const QFileInfo& fi : appsDir.entryInfoList(QStringList{"*.desktop"}, QDir::Files, QDir::Name)) {
-        QString name, execLine, iconName, cats;
-        if (!LinuxAppPackage::parseDesktopFile(fi.absoluteFilePath(), name, execLine, iconName, cats)) {
-            continue;
+    QSet<QString> seen;
+    for (const auto& pair : scanRoots) {
+        QDir appsDir(pair.second);
+        if (!appsDir.exists()) continue;
+
+        for (const QFileInfo& fi : appsDir.entryInfoList(QStringList{"*.desktop"}, QDir::Files, QDir::Name)) {
+            QString baseId = fi.completeBaseName();
+            if (seen.contains(baseId)) continue;
+
+            bool skip = false;
+            {
+                QFile df(fi.absoluteFilePath());
+                if (df.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    QString raw = QString::fromUtf8(df.readAll());
+                    if (raw.contains("\nNoDisplay=true", Qt::CaseInsensitive) ||
+                        raw.contains("\nHidden=true", Qt::CaseInsensitive) ||
+                        raw.contains("\nTerminal=true", Qt::CaseInsensitive)) {
+                        skip = true;
+                    }
+                }
+            }
+            if (skip) continue;
+
+            QString name, execLine, iconName, cats;
+            if (!LinuxAppPackage::parseDesktopFile(fi.absoluteFilePath(), name, execLine, iconName, cats)) continue;
+
+            QString binTok;
+            for (const QString& tok : execLine.split(' ', Qt::SkipEmptyParts)) {
+                if (tok.startsWith('%') || tok.contains('=')) continue;
+                binTok = tok;
+                break;
+            }
+            binTok.remove('"');
+            if (binTok.isEmpty()) continue;
+
+            QString binBase = QFileInfo(binTok).fileName().toLower();
+            if (binBase == "cppos" || binBase == "tos-session") continue;
+
+            QString resolved = binTok;
+            if (!QDir::isAbsolutePath(resolved)) {
+                QString cand = QDir(pair.first).filePath("bin/" + binTok);
+                resolved = QFileInfo::exists(cand) ? cand : QStandardPaths::findExecutable(binTok);
+            }
+            if (resolved.isEmpty() || !QFileInfo::exists(resolved)) continue;
+
+            seen.insert(baseId);
+            LinuxAppManifest m;
+            m.id = baseId;
+            m.name = name.isEmpty() ? baseId : name;
+            m.version = prefix.isEmpty() ? "System" : "Termux";
+            m.category = LinuxAppPackage::mapCategory(cats);
+            m.type = prefix.isEmpty() ? "system" : "termux";
+            m.appDir = QFileInfo(resolved).absolutePath();
+            m.execRel = QFileInfo(resolved).fileName();
+            m.iconPath = LinuxAppPackage::findBestIcon(pair.first, iconName);
+            if (m.iconPath.isEmpty() && !iconName.isEmpty() && QFileInfo::exists(iconName)) m.iconPath = iconName;
+            if (m.iconPath.isEmpty() && !iconName.isEmpty()) {
+                for (const QString& ext : QStringList{".png", ".svg", ".xpm"}) {
+                    QString p = "/usr/share/pixmaps/" + iconName + ext;
+                    if (QFileInfo::exists(p)) { m.iconPath = p; break; }
+                }
+            }
+            m.iconCode = m.name.left(3).toUpper();
+            m.iconColor = "#10b981";
+            m.installDir = resolved;
+            m_termuxApps.push_back(m);
         }
-        QStringList tokens = execLine.split(' ', Qt::SkipEmptyParts);
-        QString binToken;
-        for (const QString& tok : tokens) {
-            if (tok.startsWith('%')) continue;
-            if (tok.contains('=')) continue;
-            binToken = tok;
-            break;
-        }
-        binToken.remove('"');
-        if (binToken.isEmpty()) continue;
-
-        QString resolvedBin = binToken;
-        if (!QDir::isAbsolutePath(resolvedBin)) {
-            QString cand = QDir(prefix).filePath("bin/" + binToken);
-            if (QFileInfo::exists(cand)) resolvedBin = cand;
-            else resolvedBin = QStandardPaths::findExecutable(binToken);
-        }
-        if (resolvedBin.isEmpty() || !QFileInfo::exists(resolvedBin)) continue;
-
-        LinuxAppManifest m;
-        m.id = fi.completeBaseName();
-        m.name = name.isEmpty() ? fi.completeBaseName() : name;
-        m.version = "Termux";
-        m.category = LinuxAppPackage::mapCategory(cats);
-        m.type = "termux";
-        m.appDir = QDir(prefix).filePath("bin");
-        m.execRel = QFileInfo(resolvedBin).fileName();
-        m.iconPath = LinuxAppPackage::findBestIcon(prefix, iconName);
-        m.iconCode = m.name.left(3).toUpper();
-        m.iconColor = "#10b981";
-        m.installDir = resolvedBin;
-        m_termuxApps.push_back(m);
     }
 }
 
 void DesktopShell::launchTermuxApp(const LinuxAppManifest& m, const QString& fileArg) {
-    QString display = qEnvironmentVariable("DISPLAY");
-    if (display.isEmpty()) display = ":0";
-    qputenv("DISPLAY", display.toUtf8());
+    QString disp = qEnvironmentVariable("DISPLAY");
+    if (disp.isEmpty()) disp = ":0";
+    qputenv("DISPLAY", disp.toUtf8());
     qputenv("QT_QPA_PLATFORM", "xcb");
     qputenv("GDK_BACKEND", "x11");
 
     QString prefix = qEnvironmentVariable("PREFIX");
-    if (prefix.isEmpty()) prefix = "/data/data/com.termux/files/usr";
-    QString curLd = qEnvironmentVariable("LD_LIBRARY_PATH");
-    QString termuxLib = QDir(prefix).filePath("lib");
-    if (!curLd.split(':', Qt::SkipEmptyParts).contains(termuxLib)) {
-        qputenv("LD_LIBRARY_PATH",
-                (curLd.isEmpty() ? termuxLib : (termuxLib + ":" + curLd)).toUtf8());
+    if (!prefix.isEmpty() || qEnvironmentVariableIsSet("TERMUX_VERSION")) {
+        if (prefix.isEmpty()) prefix = "/data/data/com.termux/files/usr";
+        QString curLd = qEnvironmentVariable("LD_LIBRARY_PATH");
+        QString tlib = QDir(prefix).filePath("lib");
+        if (!curLd.split(':', Qt::SkipEmptyParts).contains(tlib)) {
+            qputenv("LD_LIBRARY_PATH", (curLd.isEmpty() ? tlib : (tlib + ":" + curLd)).toUtf8());
+        }
     }
 
-    const bool canEmbedX11 = QGuiApplication::platformName().contains("xcb", Qt::CaseInsensitive)
-                          || !qEnvironmentVariableIsEmpty("DISPLAY");
-    QSet<Window> preLaunchWindows = canEmbedX11
-        ? X11AppContainer::snapshotTopLevelWindows()
-        : QSet<Window>{};
+    bool canEmbed = QGuiApplication::platformName().contains("xcb", Qt::CaseInsensitive)
+                 || !qEnvironmentVariableIsEmpty("DISPLAY");
+    QSet<Window> pre = canEmbed ? X11AppContainer::snapshotTopLevelWindows() : QSet<Window>{};
 
-    QString binPath = QFileInfo::exists(m.installDir)
-        ? m.installDir
-        : QDir(m.appDir).filePath(m.execRel);
-
+    QString bin = QFileInfo::exists(m.installDir) ? m.installDir : QDir(m.appDir).filePath(m.execRel);
     AppOverrideConfig ov = m_appOverrides.value("termux:" + m.id);
     QStringList args = ov.extraArgs.split(' ', Qt::SkipEmptyParts);
     if (!fileArg.isEmpty()) args.append(fileArg);
-    const bool wantEmbed = canEmbedX11 && ov.embedInOS;
+    bool wantEmbed = canEmbed && ov.embedInOS;
 
     QProcess proc;
-    proc.setProgram(binPath);
+    proc.setProgram(bin);
     proc.setArguments(args);
     proc.setWorkingDirectory(OSPath::activeHome(m_theme.sandboxMode));
 
     QProcessEnvironment penv = QProcessEnvironment::systemEnvironment();
-    penv.insert("DISPLAY", display);
+    penv.insert("DISPLAY", disp);
     penv.insert("QT_QPA_PLATFORM", "xcb");
     penv.insert("GDK_BACKEND", "x11");
     for (const QString& tok : ov.envVars.split(' ', Qt::SkipEmptyParts)) {
@@ -597,59 +494,54 @@ void DesktopShell::launchTermuxApp(const LinuxAppManifest& m, const QString& fil
         proc.setStandardErrorFile(logPath, QIODevice::Append);
     }
 
-    std::function<void()> releasePending = wantEmbed ? beginPendingX11Launch() : nullptr;
-    qint64 childPid = 0;
-    bool started = proc.startDetached(&childPid);
-    if (!started || childPid <= 0) {
-        if (releasePending) releasePending();
+    auto release = wantEmbed ? beginPendingX11Launch() : nullptr;
+    qint64 pid = 0;
+    if (!proc.startDetached(&pid) || pid <= 0) {
+        if (release) release();
         return;
     }
     if (!wantEmbed) return;
 
     AppSpec spec{
-        "termux:" + m.id,
-        m.name,
+        "termux:" + m.id, m.name,
         m.iconCode.isEmpty() ? m.name.left(3).toUpper() : m.iconCode,
         960, 640,
         m.category.isEmpty() ? "Utilities" : m.category,
         m.iconColor.isEmpty() ? "#10b981" : m.iconColor
     };
-
-    OSWindow* win = createEmbeddedX11Window(spec, &ov, releasePending);
-    if (auto* embed = m_x11Embeds.value(win, nullptr)) {
-        embed->attachToPid(static_cast<pid_t>(childPid), preLaunchWindows, alreadyEmbeddedX11Windows());
+    OSWindow* win = createEmbeddedX11Window(spec, &ov, release);
+    if (auto* emb = m_x11Embeds.value(win, nullptr)) {
+        emb->attachToPid(static_cast<pid_t>(pid), pre, alreadyEmbeddedX11Windows());
     }
 }
 
 void DesktopShell::launchLinuxApp(const LinuxAppManifest& m, const QString& fileArg) {
-    QString tosRoot = OSPath::sandboxRoot();
-    QString appData = QDir(tosRoot).filePath(".appdata/" + m.id);
+    QString root = OSPath::sandboxRoot();
+    QString appData = QDir(root).filePath(".appdata/" + m.id);
     QDir().mkpath(appData);
 
-    auto ensureExecutable = [](const QString& path) {
-        if (QFileInfo::exists(path)) {
-            QFile::setPermissions(path,
-                QFile::permissions(path) | QFileDevice::ExeOwner | QFileDevice::ExeUser);
+    auto markExec = [](const QString& p) {
+        if (QFileInfo::exists(p)) {
+            QFile::setPermissions(p, QFile::permissions(p) | QFileDevice::ExeOwner | QFileDevice::ExeUser);
         }
     };
-    ensureExecutable(QDir(m.appDir).filePath(m.execRel));
-    ensureExecutable(QDir(m.appDir).filePath("AppRun"));
-    ensureExecutable(QDir(m.appDir).filePath("squashfs-root/AppRun"));
+    markExec(QDir(m.appDir).filePath(m.execRel));
+    markExec(QDir(m.appDir).filePath("AppRun"));
+    markExec(QDir(m.appDir).filePath("squashfs-root/AppRun"));
 
-    const bool canEmbedX11 = QGuiApplication::platformName().contains("xcb", Qt::CaseInsensitive)
-                          || !qEnvironmentVariableIsEmpty("DISPLAY");
-
-    QSet<Window> preLaunchWindows;
-    if (canEmbedX11) {
+    bool canEmbed = QGuiApplication::platformName().contains("xcb", Qt::CaseInsensitive)
+                 || !qEnvironmentVariableIsEmpty("DISPLAY");
+    QSet<Window> pre;
+    if (canEmbed) {
         qputenv("QT_QPA_PLATFORM", "xcb");
         qputenv("GDK_BACKEND", "x11");
-        preLaunchWindows = X11AppContainer::snapshotTopLevelWindows();
+        pre = X11AppContainer::snapshotTopLevelWindows();
     }
 
-    QByteArray idB   = m.id.toUtf8();
-    QByteArray dirB  = m.appDir.toUtf8();
+    QByteArray idB = m.id.toUtf8();
+    QByteArray dirB = m.appDir.toUtf8();
     QByteArray execB = m.execRel.toUtf8();
-    QByteArray rootB = tosRoot.toUtf8();
+    QByteArray rootB = root.toUtf8();
     QByteArray dataB = appData.toUtf8();
 
     AppOverrideConfig ov = m_appOverrides.value("linux:" + m.id);
@@ -665,13 +557,14 @@ void DesktopShell::launchLinuxApp(const LinuxAppManifest& m, const QString& file
     cfg.enable_network  = ov.enableNetwork ? 1 : 0;
     cfg.ipc_memfd       = m_uapiIpc.fd;
     cfg.enable_landlock = ov.enableLandlock ? 1 : 0;
+
     QVector<QPair<QByteArray, QPair<bool, QByteArray>>> savedEnv;
     for (const QString& tok : ov.envVars.split(' ', Qt::SkipEmptyParts)) {
         int eq = tok.indexOf('=');
         if (eq > 0) {
             QByteArray k = tok.left(eq).toUtf8();
-            bool existed = qEnvironmentVariableIsSet(k.constData());
-            savedEnv.push_back({k, {existed, existed ? qgetenv(k.constData()) : QByteArray()}});
+            bool ex = qEnvironmentVariableIsSet(k.constData());
+            savedEnv.push_back({k, {ex, ex ? qgetenv(k.constData()) : QByteArray()}});
             qputenv(k.constData(), tok.mid(eq + 1).toUtf8());
         }
     }
@@ -679,36 +572,30 @@ void DesktopShell::launchLinuxApp(const LinuxAppManifest& m, const QString& file
     if (!fileArg.isEmpty()) qputenv("TOS_LAUNCH_FILE", fileArg.toUtf8());
     else qunsetenv("TOS_LAUNCH_FILE");
 
-    char errBuf[256] = {0};
-    pid_t pid = tos_container_launch(&cfg, errBuf, sizeof(errBuf));
+    char err[256] = {0};
+    pid_t pid = tos_container_launch(&cfg, err, sizeof(err));
     qunsetenv("TOS_LAUNCH_FILE");
-    for (const auto& entry : savedEnv) {
-        if (entry.second.first) qputenv(entry.first.constData(), entry.second.second);
-        else qunsetenv(entry.first.constData());
+    for (const auto& e : savedEnv) {
+        if (e.second.first) qputenv(e.first.constData(), e.second.second);
+        else qunsetenv(e.first.constData());
     }
     if (pid <= 0) {
-        QMessageBox::critical(this, "Sandboxed Launch Failed",
-            QString("Failed to launch %1 in T OS container:\n%2")
-                .arg(m.name, QString::fromUtf8(errBuf)));
+        QMessageBox::critical(this, "Launch Failed",
+            QString("Could not start %1:\n%2").arg(sanitizeSingleLine(m.name, 48), QString::fromUtf8(err)));
         return;
     }
+    if (!canEmbed || !ov.embedInOS) return;
 
-    if (!canEmbedX11 || !ov.embedInOS) {
-        return;
-    }
-
-    auto releasePending = beginPendingX11Launch();
+    auto release = beginPendingX11Launch();
     AppSpec spec{
-        "linux:" + m.id,
-        m.name,
+        "linux:" + m.id, m.name,
         m.iconCode.isEmpty() ? m.name.left(3).toUpper() : m.iconCode,
         960, 640,
         m.category.isEmpty() ? "Utilities" : m.category,
         m.iconColor.isEmpty() ? "#f97316" : m.iconColor
     };
-
-    OSWindow* win = createEmbeddedX11Window(spec, &ov, releasePending);
-    if (auto* embed = m_x11Embeds.value(win, nullptr)) {
-        embed->attachToPid(pid, preLaunchWindows, alreadyEmbeddedX11Windows());
+    OSWindow* win = createEmbeddedX11Window(spec, &ov, release);
+    if (auto* emb = m_x11Embeds.value(win, nullptr)) {
+        emb->attachToPid(pid, pre, alreadyEmbeddedX11Windows());
     }
 }

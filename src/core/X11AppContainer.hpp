@@ -1,31 +1,31 @@
 #pragma once
 
-#include <QWidget>
-#include <QVBoxLayout>
+#include <QCloseEvent>
+#include <QHideEvent>
 #include <QLabel>
 #include <QProcess>
-#include <QTimer>
-#include <QSocketNotifier>
-#include <QCloseEvent>
-#include <QResizeEvent>
-#include <QHideEvent>
-#include <QShowEvent>
 #include <QProcessEnvironment>
 #include <QRegion>
+#include <QResizeEvent>
 #include <QSet>
+#include <QShowEvent>
 #include <QSize>
+#include <QSocketNotifier>
+#include <QTimer>
+#include <QVBoxLayout>
 #include <QVector>
+#include <QWidget>
 #include <QtMath>
 
 #include <fstream>
 #include <functional>
-#include <string>
 #include <signal.h>
+#include <string>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <X11/Xlib.h>
 #include <X11/Xatom.h>
+#include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #undef Bool
 #undef None
@@ -47,13 +47,12 @@ public:
     std::function<void()> onNativeFocus;
     std::function<void()> onEarlyExitNoWindow;
 
-    explicit X11AppContainer(QWidget *parent = nullptr)
+    explicit X11AppContainer(QWidget* parent = nullptr)
         : QWidget(parent),
           m_layout(new QVBoxLayout(this)),
-          m_status(new QLabel("Launching app...", this)),
+          m_status(new QLabel("Launching...", this)),
           m_proc(new QProcess(this)),
-          m_pollTimer(new QTimer(this))
-    {
+          m_pollTimer(new QTimer(this)) {
         setAttribute(Qt::WA_DontCreateNativeAncestors, true);
         setAttribute(Qt::WA_NativeWindow, true);
         setAttribute(Qt::WA_NoSystemBackground, false);
@@ -65,7 +64,7 @@ public:
         m_layout->setSpacing(0);
         m_status->setAlignment(Qt::AlignCenter);
         m_status->setWordWrap(true);
-        m_status->setStyleSheet("color: #a1a1aa; background: #141418; font-size: 12px;");
+        m_status->setStyleSheet("font-size: 12px; padding: 12px;");
         m_layout->addWidget(m_status);
 
         connect(m_proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
@@ -73,7 +72,7 @@ public:
             if (m_embedded) {
                 m_pollTimer->stop();
                 if (onProcessExited) onProcessExited();
-                else this->close();
+                else close();
             }
         });
 
@@ -84,6 +83,8 @@ public:
 
     ~X11AppContainer() override {
         activeContainers().remove(this);
+        if (m_pollTimer) m_pollTimer->stop();
+        if (m_watchTimer) m_watchTimer->stop();
     }
 
     Window embeddedWindowId() const { return m_embeddedXid; }
@@ -91,85 +92,38 @@ public:
     pid_t attachedPid() const { return m_attachedPid > 0 ? m_attachedPid : m_targetPid; }
     bool isEmbedded() const { return m_embedded; }
 
-    static Display *sharedDisplay() {
-        static Display *s_dpy = nullptr;
-        if (!s_dpy) {
-            s_dpy = XOpenDisplay(nullptr);
-        }
+    static Display* sharedDisplay() {
+        static Display* s_dpy = nullptr;
+        if (!s_dpy) s_dpy = XOpenDisplay(nullptr);
         return s_dpy;
     }
 
-    static std::function<void()> &onRootMapNotify() {
+    static std::function<void()>& onRootMapNotify() {
         static std::function<void()> cb;
         return cb;
     }
 
-    static Window &wmCheckWindow() {
+    static Window& wmCheckWindow() {
         static Window win = 0;
         return win;
     }
 
-    static bool &isStandaloneWm() {
+    static bool& isStandaloneWm() {
         static bool active = false;
         return active;
     }
 
-    static bool &wmRedirectErrorFlag() {
-        static bool failed = false;
-        return failed;
-    }
-
-    static int wmRedirectErrorHandler(Display *, XErrorEvent *ev) {
-        if (ev && ev->error_code == BadAccess) {
-            wmRedirectErrorFlag() = true;
-        }
-        return 0;
-    }
-
-    static void publishEwmhSupport(Display *dpy) {
-        Window root = DefaultRootWindow(dpy);
-        Window check = XCreateSimpleWindow(dpy, root, -10, -10, 1, 1, 0, 0, 0);
-        wmCheckWindow() = check;
-
-        Atom netSupport = XInternAtom(dpy, "_NET_SUPPORTING_WM_CHECK", False);
-        Atom netWmName  = XInternAtom(dpy, "_NET_WM_NAME", False);
-        Atom utf8Str    = XInternAtom(dpy, "UTF8_STRING", False);
-        Atom netSup     = XInternAtom(dpy, "_NET_SUPPORTED", False);
-
-        XChangeProperty(dpy, root, netSupport, XA_WINDOW, 32, PropModeReplace,
-                        reinterpret_cast<unsigned char *>(&check), 1);
-        XChangeProperty(dpy, check, netSupport, XA_WINDOW, 32, PropModeReplace,
-                        reinterpret_cast<unsigned char *>(&check), 1);
-
-        const char *wmTitle = "T OS";
-        XChangeProperty(dpy, check, netWmName, utf8Str, 8, PropModeReplace,
-                        reinterpret_cast<const unsigned char *>(wmTitle), 4);
-
-        Atom supported[] = {
-            netSupport,
-            netWmName,
-            XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False),
-            XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False),
-            XInternAtom(dpy, "_NET_WM_STATE", False),
-            XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False),
-            XInternAtom(dpy, "_NET_CLOSE_WINDOW", False)
-        };
-        XChangeProperty(dpy, root, netSup, XA_ATOM, 32, PropModeReplace,
-                        reinterpret_cast<unsigned char *>(supported),
-                        static_cast<int>(sizeof(supported) / sizeof(supported[0])));
-    }
-
     static void ensureX11EventMonitor() {
-        static QSocketNotifier *s_notifier = nullptr;
+        static QSocketNotifier* s_notifier = nullptr;
         if (s_notifier) return;
-        Display *dpy = sharedDisplay();
+        Display* dpy = sharedDisplay();
         if (!dpy) return;
 
+        const XAtoms& at = atoms(dpy);
         Window root = DefaultRootWindow(dpy);
-        bool wantWm = (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1);
         bool claimedWm = false;
 
-        if (wantWm) {
+        if (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1) {
             wmRedirectErrorFlag() = false;
             auto prev = XSetErrorHandler(&wmRedirectErrorHandler);
             XSelectInput(dpy, root, SubstructureNotifyMask | SubstructureRedirectMask);
@@ -180,7 +134,7 @@ public:
                 claimedWm = true;
                 isStandaloneWm() = true;
                 ScopedXErrorIgnore guard;
-                publishEwmhSupport(dpy);
+                publishEwmhSupport(dpy, at);
                 XFlush(dpy);
             }
         }
@@ -193,13 +147,12 @@ public:
 
         s_notifier = new QSocketNotifier(ConnectionNumber(dpy), QSocketNotifier::Read);
         QObject::connect(s_notifier, &QSocketNotifier::activated, []() {
-            Display *d = sharedDisplay();
+            Display* d = sharedDisplay();
             if (!d) return;
             ScopedXErrorIgnore guard;
+            const XAtoms& a = atoms(d);
             const bool wm = isStandaloneWm();
             const pid_t selfPid = getpid();
-            Atom pidAtom = XInternAtom(d, "_NET_WM_PID", True);
-            Atom activeAtom = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
             bool sawMap = false;
 
             while (XPending(d) > 0) {
@@ -209,30 +162,29 @@ public:
                 if (wm && ev.type == MapRequest) {
                     Window w = ev.xmaprequest.window;
                     XMapWindow(d, w);
-                    pid_t ownerPid = getWindowPid(d, w, pidAtom);
-                    if (ownerPid == selfPid) {
+                    if (getWindowPid(d, w, a.wmPid) == selfPid) {
                         XRaiseWindow(d, w);
                         XSync(d, False);
                         XWindowAttributes attr{};
                         if (XGetWindowAttributes(d, w, &attr) && attr.map_state == IsViewable) {
                             XSetInputFocus(d, w, RevertToParent, CurrentTime);
-                            XChangeProperty(d, DefaultRootWindow(d), activeAtom, XA_WINDOW, 32,
-                                            PropModeReplace, reinterpret_cast<unsigned char *>(&w), 1);
+                            XChangeProperty(d, DefaultRootWindow(d), a.activeWindow, XA_WINDOW, 32,
+                                            PropModeReplace, reinterpret_cast<unsigned char*>(&w), 1);
                         }
                     } else {
                         sawMap = true;
                     }
                 } else if (wm && ev.type == ConfigureRequest) {
-                    const XConfigureRequestEvent &cre = ev.xconfigurerequest;
-                    X11AppContainer *ownerContainer = nullptr;
-                    for (X11AppContainer *c : activeContainers()) {
+                    const XConfigureRequestEvent& cre = ev.xconfigurerequest;
+                    X11AppContainer* owner = nullptr;
+                    for (X11AppContainer* c : activeContainers()) {
                         if (c && c->m_embedded && c->m_embeddedXid == cre.window) {
-                            ownerContainer = c;
+                            owner = c;
                             break;
                         }
                     }
-                    if (ownerContainer) {
-                        ownerContainer->syncHostAndChildGeometry(true);
+                    if (owner) {
+                        owner->syncHostAndChildGeometry(true);
                     } else {
                         XWindowChanges wc{};
                         wc.x = cre.x;
@@ -244,16 +196,14 @@ public:
                         wc.stack_mode = cre.detail;
                         XConfigureWindow(d, cre.window, cre.value_mask, &wc);
                     }
-                } else if (ev.type == MapNotify) {
-                    if (ev.xmap.window != wmCheckWindow()) {
-                        sawMap = true;
-                    }
+                } else if (ev.type == MapNotify && ev.xmap.window != wmCheckWindow()) {
+                    sawMap = true;
                 }
             }
 
             if (sawMap) {
                 const QSet<X11AppContainer*> list = activeContainers();
-                for (X11AppContainer *c : list) {
+                for (X11AppContainer* c : list) {
                     if (c && !c->m_embedded && c->m_pollTimer && c->m_pollTimer->isActive()) {
                         c->tryEmbedWindow();
                     }
@@ -264,70 +214,49 @@ public:
     }
 
     static QSet<Window> snapshotTopLevelWindows() {
-        QSet<Window> result;
+        QSet<Window> res;
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
-        if (!dpy) return result;
+        Display* dpy = sharedDisplay();
+        if (!dpy) return res;
 
-        Window rootReturn = 0, parentReturn = 0;
-        Window *children = nullptr;
-        unsigned int nChildren = 0;
-
-        if (XQueryTree(dpy, DefaultRootWindow(dpy), &rootReturn, &parentReturn, &children, &nChildren) && children) {
-            for (unsigned int i = 0; i < nChildren; ++i) {
-                result.insert(children[i]);
-            }
-            XFree(children);
+        Window rr = 0, pr = 0;
+        Window* kids = nullptr;
+        unsigned int n = 0;
+        if (XQueryTree(dpy, DefaultRootWindow(dpy), &rr, &pr, &kids, &n) && kids) {
+            for (unsigned int i = 0; i < n; ++i) res.insert(kids[i]);
+            XFree(kids);
         }
-        return result;
+        return res;
     }
 
-    static void pruneDeadWindows(QSet<Window> &known) {
+    static void pruneDeadWindows(QSet<Window>& known) {
         if (known.isEmpty()) return;
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
+        Display* dpy = sharedDisplay();
         if (!dpy) return;
 
         for (auto it = known.begin(); it != known.end(); ) {
-            XWindowAttributes attrs;
-            if (*it == 0 || !XGetWindowAttributes(dpy, *it, &attrs)) {
-                it = known.erase(it);
-            } else {
-                ++it;
-            }
+            XWindowAttributes attr;
+            if (*it == 0 || !XGetWindowAttributes(dpy, *it, &attr)) it = known.erase(it);
+            else ++it;
         }
     }
 
-    static bool isRejectedWindowType(Display *dpy, Window w) {
-        Atom wmTypeAtom = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", True);
-        if (wmTypeAtom == 0) return false;
+    static bool isRejectedWindowType(Display* dpy, Window w) {
+        const XAtoms& a = atoms(dpy);
+        if (a.wmType == 0) return false;
 
-        Atom menuAtom         = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_MENU", True);
-        Atom popupMenuAtom    = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_POPUP_MENU", True);
-        Atom dropdownMenuAtom = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", True);
-        Atom tooltipAtom      = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_TOOLTIP", True);
-        Atom comboAtom        = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_COMBO", True);
-        Atom notifAtom        = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_NOTIFICATION", True);
-        Atom splashAtom       = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_SPLASH", True);
-        Atom dockAtom         = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DOCK", True);
-        Atom desktopAtom      = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DESKTOP", True);
-
-        Atom actualType = 0;
-        int actualFormat = 0;
-        unsigned long nItems = 0, bytesAfter = 0;
-        unsigned char *prop = nullptr;
+        Atom actual = 0;
+        int fmt = 0;
+        unsigned long n = 0, after = 0;
+        unsigned char* prop = nullptr;
         bool rejected = false;
-        if (XGetWindowProperty(dpy, w, wmTypeAtom, 0, 8, False, XA_ATOM,
-                               &actualType, &actualFormat, &nItems, &bytesAfter, &prop) == Success && prop) {
-            Atom *atoms = reinterpret_cast<Atom *>(prop);
-            for (unsigned long k = 0; k < nItems; ++k) {
-                Atom a = atoms[k];
-                if (a == menuAtom || a == popupMenuAtom || a == dropdownMenuAtom ||
-                    a == tooltipAtom || a == comboAtom || a == notifAtom ||
-                    a == splashAtom || a == dockAtom || a == desktopAtom) {
-                    rejected = true;
-                    break;
-                }
+
+        if (XGetWindowProperty(dpy, w, a.wmType, 0, 8, False, XA_ATOM,
+                               &actual, &fmt, &n, &after, &prop) == Success && prop) {
+            Atom* list = reinterpret_cast<Atom*>(prop);
+            for (unsigned long k = 0; k < n; ++k) {
+                if (isRejectedAtom(a, list[k])) { rejected = true; break; }
             }
             XFree(prop);
         }
@@ -337,133 +266,101 @@ public:
     static QSize getWindowSize(Window w) {
         if (w == 0) return {};
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
+        Display* dpy = sharedDisplay();
         if (!dpy) return {};
-        XWindowAttributes attrs;
-        if (XGetWindowAttributes(dpy, w, &attrs)) {
-            return QSize(attrs.width, attrs.height);
-        }
-        return {};
+        XWindowAttributes attr;
+        return XGetWindowAttributes(dpy, w, &attr) ? QSize(attr.width, attr.height) : QSize();
     }
 
     static QString getWindowTitle(Window w) {
         if (w == 0) return {};
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
+        Display* dpy = sharedDisplay();
         if (!dpy) return {};
 
+        const XAtoms& a = atoms(dpy);
         QString title;
-        Atom netWmName = XInternAtom(dpy, "_NET_WM_NAME", True);
-        Atom utf8Str   = XInternAtom(dpy, "UTF8_STRING", True);
-        Atom actualType = 0;
-        int actualFormat = 0;
-        unsigned long nItems = 0, bytesAfter = 0;
-        unsigned char *prop = nullptr;
+        Atom actual = 0;
+        int fmt = 0;
+        unsigned long n = 0, after = 0;
+        unsigned char* prop = nullptr;
 
-        if (netWmName != 0 &&
-            XGetWindowProperty(dpy, w, netWmName, 0, 256, False,
-                               utf8Str ? utf8Str : AnyPropertyType,
-                               &actualType, &actualFormat, &nItems, &bytesAfter, &prop) == Success && prop) {
-            title = QString::fromUtf8(reinterpret_cast<const char*>(prop), static_cast<int>(nItems));
+        if (a.wmName != 0 &&
+            XGetWindowProperty(dpy, w, a.wmName, 0, 256, False,
+                               a.utf8 ? a.utf8 : AnyPropertyType,
+                               &actual, &fmt, &n, &after, &prop) == Success && prop) {
+            title = QString::fromUtf8(reinterpret_cast<const char*>(prop), static_cast<int>(n));
             XFree(prop);
         }
-
         if (title.isEmpty()) {
-            char *legacyName = nullptr;
-            if (XFetchName(dpy, w, &legacyName) && legacyName) {
-                title = QString::fromUtf8(legacyName);
-                XFree(legacyName);
+            char* legacy = nullptr;
+            if (XFetchName(dpy, w, &legacy) && legacy) {
+                title = QString::fromUtf8(legacy);
+                XFree(legacy);
             }
         }
         return title.trimmed();
     }
 
     static QVector<Window> findNewExternalWindows(Window ignoreWin,
-                                                  const QSet<Window> &knownWindows,
-                                                  const QSet<pid_t> &embeddedPids = {}) {
+                                                  const QSet<Window>& knownWindows,
+                                                  const QSet<pid_t>& embeddedPids = {}) {
         Q_UNUSED(embeddedPids);
         QVector<Window> found;
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
+        Display* dpy = sharedDisplay();
         if (!dpy) return found;
 
-        Atom wmTypeAtom       = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", True);
-        Atom normalAtom       = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_NORMAL", True);
-        Atom dialogAtom       = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DIALOG", True);
-        Atom menuAtom         = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_MENU", True);
-        Atom popupMenuAtom    = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_POPUP_MENU", True);
-        Atom dropdownMenuAtom = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", True);
-        Atom tooltipAtom      = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_TOOLTIP", True);
-        Atom comboAtom        = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_COMBO", True);
-        Atom notifAtom        = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_NOTIFICATION", True);
-        Atom splashAtom       = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_SPLASH", True);
-        Atom dockAtom         = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DOCK", True);
-        Atom desktopAtom      = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DESKTOP", True);
-
-        Atom pidAtom = XInternAtom(dpy, "_NET_WM_PID", True);
+        const XAtoms& a = atoms(dpy);
         const pid_t selfPid = getpid();
+        Window rr = 0, pr = 0;
+        Window* kids = nullptr;
+        unsigned int n = 0;
 
-        Window root = DefaultRootWindow(dpy);
-        Window rootReturn = 0, parentReturn = 0;
-        Window *children = nullptr;
-        unsigned int nChildren = 0;
+        if (!XQueryTree(dpy, DefaultRootWindow(dpy), &rr, &pr, &kids, &n) || !kids) return found;
 
-        if (XQueryTree(dpy, root, &rootReturn, &parentReturn, &children, &nChildren) && children) {
-            for (unsigned int i = 0; i < nChildren; ++i) {
-                Window w = children[i];
-                if (w == ignoreWin || w == wmCheckWindow() || knownWindows.contains(w)) continue;
-                pid_t ownerPid = getWindowPid(dpy, w, pidAtom);
-                if (ownerPid == selfPid) continue;
+        for (unsigned int i = 0; i < n; ++i) {
+            Window w = kids[i];
+            if (w == ignoreWin || w == wmCheckWindow() || knownWindows.contains(w)) continue;
+            if (getWindowPid(dpy, w, a.wmPid) == selfPid) continue;
 
-                XWindowAttributes attrs;
-                if (!XGetWindowAttributes(dpy, w, &attrs)) continue;
-                if (attrs.map_state != IsViewable || attrs.override_redirect) continue;
-                if (attrs.width < 220 || attrs.height < 160) continue;
+            XWindowAttributes attr;
+            if (!XGetWindowAttributes(dpy, w, &attr)) continue;
+            if (attr.map_state != IsViewable || attr.override_redirect) continue;
+            if (attr.width < 220 || attr.height < 160) continue;
 
-                bool isDialog = false;
-                bool isRejectedType = false;
-                if (wmTypeAtom != 0) {
-                    Atom actualType = 0;
-                    int actualFormat = 0;
-                    unsigned long nItems = 0, bytesAfter = 0;
-                    unsigned char *prop = nullptr;
-                    if (XGetWindowProperty(dpy, w, wmTypeAtom, 0, 8, False, XA_ATOM,
-                                           &actualType, &actualFormat, &nItems, &bytesAfter, &prop) == Success && prop) {
-                        Atom *atoms = reinterpret_cast<Atom *>(prop);
-                        bool sawAllowed = false;
-                        for (unsigned long k = 0; k < nItems; ++k) {
-                            Atom a = atoms[k];
-                            if (a == normalAtom) {
-                                sawAllowed = true;
-                            } else if (a == dialogAtom) {
-                                sawAllowed = true;
-                                isDialog = true;
-                            } else if (a == menuAtom || a == popupMenuAtom || a == dropdownMenuAtom ||
-                                       a == tooltipAtom || a == comboAtom || a == notifAtom ||
-                                       a == splashAtom || a == dockAtom || a == desktopAtom) {
-                                isRejectedType = true;
-                            }
-                        }
-                        XFree(prop);
-                        if (isRejectedType || (nItems > 0 && !sawAllowed)) continue;
+            bool isDialog = false;
+            bool rejected = false;
+            if (a.wmType != 0) {
+                Atom actual = 0;
+                int fmt = 0;
+                unsigned long cnt = 0, after = 0;
+                unsigned char* prop = nullptr;
+                if (XGetWindowProperty(dpy, w, a.wmType, 0, 8, False, XA_ATOM,
+                                       &actual, &fmt, &cnt, &after, &prop) == Success && prop) {
+                    Atom* list = reinterpret_cast<Atom*>(prop);
+                    bool allowed = false;
+                    for (unsigned long k = 0; k < cnt; ++k) {
+                        if (list[k] == a.typeNormal) allowed = true;
+                        else if (list[k] == a.typeDialog) { allowed = true; isDialog = true; }
+                        else if (isRejectedAtom(a, list[k])) rejected = true;
                     }
+                    XFree(prop);
+                    if (rejected || (cnt > 0 && !allowed)) continue;
                 }
-
-                Window transientFor = 0;
-                bool hasTransient = (XGetTransientForHint(dpy, w, &transientFor) && transientFor != 0);
-                if ((hasTransient || isDialog) && (attrs.width < 380 || attrs.height < 280)) {
-                    continue;
-                }
-
-                found.push_back(w);
             }
-            XFree(children);
-        }
 
+            Window trans = 0;
+            bool hasTrans = (XGetTransientForHint(dpy, w, &trans) && trans != 0);
+            if ((hasTrans || isDialog) && (attr.width < 380 || attr.height < 280)) continue;
+
+            found.push_back(w);
+        }
+        XFree(kids);
         return found;
     }
 
-    void launch(const QString &program, const QStringList &args = {}) {
+    void launch(const QString& program, const QStringList& args = {}) {
         m_embedded = false;
         m_embeddedXid = 0;
         m_attachedPid = 0;
@@ -483,7 +380,7 @@ public:
         m_pollTimer->start(20);
     }
 
-    void attachToPid(pid_t pid, const QSet<Window> &preLaunchWindows = {}, const QSet<Window> &excludeWindows = {}) {
+    void attachToPid(pid_t pid, const QSet<Window>& preLaunchWindows = {}, const QSet<Window>& excludeWindows = {}) {
         m_embedded = false;
         m_embeddedXid = 0;
         m_attachedPid = pid;
@@ -501,10 +398,8 @@ public:
         if (xid == 0) return;
         m_pollTimer->stop();
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
-        if (dpy) {
-            Atom pidAtom = XInternAtom(dpy, "_NET_WM_PID", True);
-            m_attachedPid = getWindowPid(dpy, xid, pidAtom);
+        if (Display* dpy = sharedDisplay()) {
+            m_attachedPid = getWindowPid(dpy, xid, atoms(dpy).wmPid);
             m_targetPid = m_attachedPid;
         }
         embedWindowId(xid);
@@ -517,7 +412,7 @@ public:
         if (!m_embedded || m_embeddedXid == 0) return;
 
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
+        Display* dpy = sharedDisplay();
         if (!dpy) return;
         if (visible && !m_lastClipEmpty) {
             XMapWindow(dpy, m_embeddedXid);
@@ -533,23 +428,23 @@ public:
         Window host = hostWindowId();
         if (host == 0) return;
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
-        if (!dpy) return;
-        XRaiseWindow(dpy, host);
-        XFlush(dpy);
+        if (Display* dpy = sharedDisplay()) {
+            XRaiseWindow(dpy, host);
+            XFlush(dpy);
+        }
     }
 
     void focusNativeWindow() {
         if (!m_embedded || m_embeddedXid == 0 || !m_hostVisible || m_lastClipEmpty) return;
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
-        if (!dpy) return;
-        XSetInputFocus(dpy, m_embeddedXid, RevertToParent, CurrentTime);
-        XFlush(dpy);
+        if (Display* dpy = sharedDisplay()) {
+            XSetInputFocus(dpy, m_embeddedXid, RevertToParent, CurrentTime);
+            XFlush(dpy);
+        }
     }
 
-    void setVisibleClipRegion(const QRegion &region) {
-        const bool nowEmpty = region.isEmpty();
+    void setVisibleClipRegion(const QRegion& region) {
+        bool nowEmpty = region.isEmpty();
         if (!m_hostVisible || nowEmpty) {
             if (!m_lastClipEmpty) {
                 m_lastClipEmpty = true;
@@ -560,17 +455,15 @@ public:
             return;
         }
 
-        const bool wasEmpty = m_lastClipEmpty;
+        bool wasEmpty = m_lastClipEmpty;
         m_lastClipEmpty = false;
+        QRegion full(rect());
 
-        const QRegion fullRegion(rect());
-        const bool isUnoccluded = (region == fullRegion);
-
-        if (isUnoccluded) {
+        if (region == full) {
             if (m_hasMask || wasEmpty) {
                 clearMask();
                 m_hasMask = false;
-                m_lastClipRegion = fullRegion;
+                m_lastClipRegion = full;
                 forceChildRedraw();
             }
         } else if (!m_hasMask || wasEmpty || region != m_lastClipRegion) {
@@ -580,55 +473,44 @@ public:
         }
     }
 
-    void syncPosition() {
-        syncHostAndChildGeometry(false);
-    }
-
-    void syncGeometry() {
-        syncHostAndChildGeometry(false);
-    }
+    void syncPosition() { syncHostAndChildGeometry(false); }
+    void syncGeometry() { syncHostAndChildGeometry(false); }
 
     void syncHostAndChildGeometry(bool force) {
         Window hostXid = hostWindowId();
         if (hostXid == 0) return;
 
-        QWidget *natParent = nativeParentWidget();
-        if (!natParent) natParent = window();
-        QPoint rel = (natParent && natParent != this) ? mapTo(natParent, QPoint(0, 0)) : pos();
+        QWidget* np = nativeParentWidget();
+        if (!np) np = window();
+        QPoint rel = (np && np != this) ? mapTo(np, QPoint(0, 0)) : pos();
 
         qreal dpr = devicePixelRatioF();
-        int physX = qRound(rel.x() * dpr);
-        int physY = qRound(rel.y() * dpr);
-        int physW = qMax(1, qRound(width() * dpr));
-        int physH = qMax(1, qRound(height() * dpr));
+        int px = qRound(rel.x() * dpr);
+        int py = qRound(rel.y() * dpr);
+        int pw = qMax(1, qRound(width() * dpr));
+        int ph = qMax(1, qRound(height() * dpr));
 
-        QRect hostRect(physX, physY, physW, physH);
-        QSize physSz(physW, physH);
+        QRect hostRc(px, py, pw, ph);
+        QSize physSz(pw, ph);
+        bool hostChg = force || (hostRc != m_lastSyncedHostRect);
+        bool szChg = force || (physSz != m_lastSyncedSize);
+        if (!hostChg && !szChg) return;
 
-        const bool hostChanged = force || (hostRect != m_lastSyncedHostRect);
-        const bool sizeChanged = force || (physSz != m_lastSyncedSize);
-        if (!hostChanged && !sizeChanged) return;
-
-        m_lastSyncedHostRect = hostRect;
+        m_lastSyncedHostRect = hostRc;
         m_lastSyncedSize = physSz;
 
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
+        Display* dpy = sharedDisplay();
         if (!dpy) return;
 
-        if (hostChanged) {
-            XMoveResizeWindow(dpy, hostXid, physX, physY,
-                              static_cast<unsigned int>(physW),
-                              static_cast<unsigned int>(physH));
+        if (hostChg) {
+            XMoveResizeWindow(dpy, hostXid, px, py, static_cast<unsigned int>(pw), static_cast<unsigned int>(ph));
         }
-
         if (m_embedded && m_embeddedXid != 0) {
-            if (sizeChanged) {
-                XMoveResizeWindow(dpy, m_embeddedXid, 0, 0,
-                                  static_cast<unsigned int>(physW),
-                                  static_cast<unsigned int>(physH));
+            if (szChg) {
+                XMoveResizeWindow(dpy, m_embeddedXid, 0, 0, static_cast<unsigned int>(pw), static_cast<unsigned int>(ph));
             }
-            if (hostChanged || sizeChanged) {
+            if (hostChg || szChg) {
                 QPoint glob = mapToGlobal(QPoint(0, 0));
                 XConfigureEvent ce{};
                 ce.type = ConfigureNotify;
@@ -637,15 +519,12 @@ public:
                 ce.window = m_embeddedXid;
                 ce.x = qRound(glob.x() * dpr);
                 ce.y = qRound(glob.y() * dpr);
-                ce.width = physW;
-                ce.height = physH;
-                ce.border_width = 0;
-                ce.above = 0;
+                ce.width = pw;
+                ce.height = ph;
                 ce.override_redirect = False;
-                XSendEvent(dpy, m_embeddedXid, False, StructureNotifyMask, reinterpret_cast<XEvent *>(&ce));
+                XSendEvent(dpy, m_embeddedXid, False, StructureNotifyMask, reinterpret_cast<XEvent*>(&ce));
             }
         }
-
         XFlush(dpy);
     }
 
@@ -655,23 +534,21 @@ public:
 
         if (m_embedded && m_embeddedXid != 0) {
             ScopedXErrorIgnore guard;
-            Display *dpy = sharedDisplay();
-            if (dpy) {
-                Atom wmProtocols = XInternAtom(dpy, "WM_PROTOCOLS", True);
-                Atom wmDelete    = XInternAtom(dpy, "WM_DELETE_WINDOW", True);
+            if (Display* dpy = sharedDisplay()) {
+                const XAtoms& a = atoms(dpy);
                 bool sentDelete = false;
-                if (wmProtocols != 0 && wmDelete != 0) {
-                    Atom *protos = nullptr;
-                    int count = 0;
-                    if (XGetWMProtocols(dpy, m_embeddedXid, &protos, &count) && protos) {
-                        for (int i = 0; i < count; ++i) {
-                            if (protos[i] == wmDelete) {
+                if (a.wmProtocols != 0 && a.wmDelete != 0) {
+                    Atom* protos = nullptr;
+                    int cnt = 0;
+                    if (XGetWMProtocols(dpy, m_embeddedXid, &protos, &cnt) && protos) {
+                        for (int i = 0; i < cnt; ++i) {
+                            if (protos[i] == a.wmDelete) {
                                 XEvent ev{};
                                 ev.xclient.type = ClientMessage;
                                 ev.xclient.window = m_embeddedXid;
-                                ev.xclient.message_type = wmProtocols;
+                                ev.xclient.message_type = a.wmProtocols;
                                 ev.xclient.format = 32;
-                                ev.xclient.data.l[0] = static_cast<long>(wmDelete);
+                                ev.xclient.data.l[0] = static_cast<long>(a.wmDelete);
                                 ev.xclient.data.l[1] = CurrentTime;
                                 XSendEvent(dpy, m_embeddedXid, False, NoEventMask, &ev);
                                 sentDelete = true;
@@ -681,9 +558,7 @@ public:
                         XFree(protos);
                     }
                 }
-                if (!sentDelete && !killProcess) {
-                    XDestroyWindow(dpy, m_embeddedXid);
-                }
+                if (!sentDelete && !killProcess) XDestroyWindow(dpy, m_embeddedXid);
                 XFlush(dpy);
             }
             m_embeddedXid = 0;
@@ -695,7 +570,7 @@ public:
             kill(doomed, SIGTERM);
             waitpid(doomed, nullptr, WNOHANG);
             QTimer::singleShot(1200, [doomed]() {
-                if (doomed > 1 && kill(doomed, 0) == 0) {
+                if (doomed > 1 && doomed != getpid() && kill(doomed, 0) == 0) {
                     kill(doomed, SIGKILL);
                     waitpid(doomed, nullptr, WNOHANG);
                 }
@@ -705,53 +580,43 @@ public:
 
         if (killProcess && m_proc && m_proc->state() != QProcess::NotRunning) {
             m_proc->terminate();
-            if (!m_proc->waitForFinished(1500)) {
-                m_proc->kill();
-            }
+            if (!m_proc->waitForFinished(1500)) m_proc->kill();
         }
     }
 
 protected:
-    void resizeEvent(QResizeEvent *event) override {
-        QWidget::resizeEvent(event);
+    void resizeEvent(QResizeEvent* e) override {
+        QWidget::resizeEvent(e);
         syncGeometry();
     }
 
-    void showEvent(QShowEvent *event) override {
-        QWidget::showEvent(event);
-        if (m_embedded && m_hostVisible && !m_lastClipEmpty) {
-            syncGeometry();
-        }
+    void showEvent(QShowEvent* e) override {
+        QWidget::showEvent(e);
+        if (m_embedded && m_hostVisible && !m_lastClipEmpty) syncGeometry();
     }
 
-    void closeEvent(QCloseEvent *event) override {
+    void closeEvent(QCloseEvent* e) override {
         stopAttached(true);
-        QWidget::closeEvent(event);
+        QWidget::closeEvent(e);
     }
 
 private slots:
     void tryEmbedWindow() {
-        if (m_embedded) {
-            m_pollTimer->stop();
-            return;
-        }
+        if (m_embedded) { m_pollTimer->stop(); return; }
         if (m_processExitedEarly && ++m_earlyExitTicks > 75) {
             m_pollTimer->stop();
-            if (onEarlyExitNoWindow) {
-                onEarlyExitNoWindow();
-                return;
-            }
-            m_status->setText("App exited before opening a window.\nRight-click icon → More Settings → View Launch Log.");
+            if (onEarlyExitNoWindow) { onEarlyExitNoWindow(); return; }
+            m_status->setText("App exited before opening a window.");
             return;
         }
         if (++m_pollAttempts > 1250) {
             m_pollTimer->stop();
-            m_status->setText("Timed out waiting for app window.\nRight-click icon → More Settings → View Launch Log.");
+            m_status->setText("Timed out waiting for window.");
             return;
         }
 
-        Window selfWin = this->window() ? static_cast<Window>(this->window()->winId()) : 0;
-        Window xid = findWindowForPidTree(m_targetPid, selfWin, m_initialWindows);
+        Window self = window() ? static_cast<Window>(window()->winId()) : 0;
+        Window xid = findWindowForPidTree(m_targetPid, self, m_initialWindows);
         if (xid == 0) return;
 
         m_pollTimer->stop();
@@ -759,15 +624,88 @@ private slots:
     }
 
 private:
+    struct XAtoms {
+        Atom wmPid = 0, wmName = 0, utf8 = 0, wmType = 0, wmState = 0, wmStateModal = 0;
+        Atom wmProtocols = 0, wmDelete = 0;
+        Atom supportingWm = 0, supported = 0, activeWindow = 0, fullscreen = 0, closeWindow = 0;
+        Atom typeNormal = 0, typeDialog = 0, typeMenu = 0, typePopup = 0, typeDropdown = 0;
+        Atom typeTooltip = 0, typeCombo = 0, typeNotif = 0, typeSplash = 0, typeDock = 0, typeDesktop = 0;
+    };
+
+    static const XAtoms& atoms(Display* dpy) {
+        static XAtoms a;
+        static Display* initedFor = nullptr;
+        if (dpy && initedFor != dpy) {
+            initedFor = dpy;
+            a.wmPid        = XInternAtom(dpy, "_NET_WM_PID", False);
+            a.wmName       = XInternAtom(dpy, "_NET_WM_NAME", False);
+            a.utf8         = XInternAtom(dpy, "UTF8_STRING", False);
+            a.wmType       = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False);
+            a.wmState      = XInternAtom(dpy, "_NET_WM_STATE", False);
+            a.wmStateModal = XInternAtom(dpy, "_NET_WM_STATE_MODAL", False);
+            a.wmProtocols  = XInternAtom(dpy, "WM_PROTOCOLS", False);
+            a.wmDelete     = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+            a.supportingWm = XInternAtom(dpy, "_NET_SUPPORTING_WM_CHECK", False);
+            a.supported    = XInternAtom(dpy, "_NET_SUPPORTED", False);
+            a.activeWindow = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False);
+            a.fullscreen   = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+            a.closeWindow  = XInternAtom(dpy, "_NET_CLOSE_WINDOW", False);
+            a.typeNormal   = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_NORMAL", False);
+            a.typeDialog   = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DIALOG", False);
+            a.typeMenu     = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_MENU", False);
+            a.typePopup    = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_POPUP_MENU", False);
+            a.typeDropdown = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", False);
+            a.typeTooltip  = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_TOOLTIP", False);
+            a.typeCombo    = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_COMBO", False);
+            a.typeNotif    = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_NOTIFICATION", False);
+            a.typeSplash   = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_SPLASH", False);
+            a.typeDock     = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DOCK", False);
+            a.typeDesktop  = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DESKTOP", False);
+        }
+        return a;
+    }
+
+    static bool isRejectedAtom(const XAtoms& a, Atom x) {
+        return x == a.typeMenu || x == a.typePopup || x == a.typeDropdown ||
+               x == a.typeTooltip || x == a.typeCombo || x == a.typeNotif ||
+               x == a.typeSplash || x == a.typeDock || x == a.typeDesktop;
+    }
+
+    static bool& wmRedirectErrorFlag() {
+        static bool failed = false;
+        return failed;
+    }
+
+    static int wmRedirectErrorHandler(Display*, XErrorEvent* ev) {
+        if (ev && ev->error_code == BadAccess) wmRedirectErrorFlag() = true;
+        return 0;
+    }
+
+    static void publishEwmhSupport(Display* dpy, const XAtoms& a) {
+        Window root = DefaultRootWindow(dpy);
+        Window check = XCreateSimpleWindow(dpy, root, -10, -10, 1, 1, 0, 0, 0);
+        wmCheckWindow() = check;
+
+        XChangeProperty(dpy, root, a.supportingWm, XA_WINDOW, 32, PropModeReplace, reinterpret_cast<unsigned char*>(&check), 1);
+        XChangeProperty(dpy, check, a.supportingWm, XA_WINDOW, 32, PropModeReplace, reinterpret_cast<unsigned char*>(&check), 1);
+
+        const char* title = "T OS";
+        XChangeProperty(dpy, check, a.wmName, a.utf8, 8, PropModeReplace, reinterpret_cast<const unsigned char*>(title), 4);
+
+        Atom sup[] = { a.supportingWm, a.wmName, a.activeWindow, a.wmType, a.wmState, a.fullscreen, a.closeWindow };
+        XChangeProperty(dpy, root, a.supported, XA_ATOM, 32, PropModeReplace,
+                        reinterpret_cast<unsigned char*>(sup), static_cast<int>(sizeof(sup) / sizeof(sup[0])));
+    }
+
     struct ScopedXErrorIgnore {
-        using Handler = int (*)(Display *, XErrorEvent *);
+        using Handler = int (*)(Display*, XErrorEvent*);
         Handler prev = nullptr;
-        static int ignoreHandler(Display *, XErrorEvent *) { return 0; }
+        static int ignoreHandler(Display*, XErrorEvent*) { return 0; }
         ScopedXErrorIgnore()  { prev = XSetErrorHandler(&ignoreHandler); }
         ~ScopedXErrorIgnore() { XSetErrorHandler(prev); }
     };
 
-    static QSet<X11AppContainer*> &activeContainers() {
+    static QSet<X11AppContainer*>& activeContainers() {
         static QSet<X11AppContainer*> set;
         return set;
     }
@@ -775,36 +713,34 @@ private:
     void forceChildRedraw() {
         if (!m_embedded || m_embeddedXid == 0) return;
         ScopedXErrorIgnore guard;
-        if (Display *dpy = sharedDisplay()) {
+        if (Display* dpy = sharedDisplay()) {
             XClearArea(dpy, m_embeddedXid, 0, 0, 0, 0, True);
             XFlush(dpy);
         }
     }
 
-    static bool isWindowOrDescendant(Display *dpy, Window candidate, Window ancestor) {
-        if (candidate == 0 || ancestor == 0) return false;
-        if (candidate == ancestor) return true;
-        Window cur = candidate;
+    static bool isWindowOrDescendant(Display* dpy, Window cand, Window anc) {
+        if (cand == 0 || anc == 0) return false;
+        if (cand == anc) return true;
+        Window cur = cand;
         for (int depth = 0; depth < 12; ++depth) {
-            Window rootRet = 0, parentRet = 0;
-            Window *kids = nullptr;
-            unsigned int nKids = 0;
-            if (!XQueryTree(dpy, cur, &rootRet, &parentRet, &kids, &nKids)) break;
+            Window rr = 0, pr = 0;
+            Window* kids = nullptr;
+            unsigned int n = 0;
+            if (!XQueryTree(dpy, cur, &rr, &pr, &kids, &n)) break;
             if (kids) XFree(kids);
-            if (parentRet == ancestor) return true;
-            if (parentRet == 0 || parentRet == rootRet) break;
-            cur = parentRet;
+            if (pr == anc) return true;
+            if (pr == 0 || pr == rr) break;
+            cur = pr;
         }
         return false;
     }
 
     void embedWindowId(Window xid) {
         if (xid == 0 || m_embedded) return;
-        Display *dpy = sharedDisplay();
-        if (!dpy) return;
-
+        Display* dpy = sharedDisplay();
         Window hostXid = hostWindowId();
-        if (hostXid == 0) return;
+        if (!dpy || hostXid == 0) return;
 
         m_embedded = true;
         m_embeddedXid = xid;
@@ -812,41 +748,35 @@ private:
 
         {
             ScopedXErrorIgnore guard;
+            const XAtoms& a = atoms(dpy);
 
-            Atom pidAtom = XInternAtom(dpy, "_NET_WM_PID", True);
-            pid_t realPid = getWindowPid(dpy, xid, pidAtom);
-            if (realPid > 1) {
-                m_attachedPid = realPid;
-                m_targetPid = realPid;
-            }
+            pid_t pid = getWindowPid(dpy, xid, a.wmPid);
+            if (pid > 1) { m_attachedPid = pid; m_targetPid = pid; }
 
-            Atom wmState = XInternAtom(dpy, "_NET_WM_STATE", True);
-            Atom modalAtom = XInternAtom(dpy, "_NET_WM_STATE_MODAL", True);
-            if (wmState != 0 && modalAtom != 0) {
-                Atom actualType = 0;
-                int actualFormat = 0;
-                unsigned long nItems = 0, bytesAfter = 0;
-                unsigned char *prop = nullptr;
-                if (XGetWindowProperty(dpy, xid, wmState, 0, 16, False, XA_ATOM,
-                                       &actualType, &actualFormat, &nItems, &bytesAfter, &prop) == Success && prop) {
+            if (a.wmState != 0 && a.wmStateModal != 0) {
+                Atom actual = 0;
+                int fmt = 0;
+                unsigned long cnt = 0, after = 0;
+                unsigned char* prop = nullptr;
+                if (XGetWindowProperty(dpy, xid, a.wmState, 0, 16, False, XA_ATOM,
+                                       &actual, &fmt, &cnt, &after, &prop) == Success && prop) {
                     QVector<Atom> kept;
-                    Atom *atoms = reinterpret_cast<Atom *>(prop);
+                    Atom* list = reinterpret_cast<Atom*>(prop);
                     bool hadModal = false;
-                    for (unsigned long k = 0; k < nItems; ++k) {
-                        if (atoms[k] == modalAtom) hadModal = true;
-                        else kept.push_back(atoms[k]);
+                    for (unsigned long k = 0; k < cnt; ++k) {
+                        if (list[k] == a.wmStateModal) hadModal = true;
+                        else kept.push_back(list[k]);
                     }
                     XFree(prop);
                     if (hadModal) {
-                        if (kept.isEmpty()) XDeleteProperty(dpy, xid, wmState);
-                        else XChangeProperty(dpy, xid, wmState, XA_ATOM, 32, PropModeReplace,
-                                             reinterpret_cast<unsigned char *>(kept.data()), kept.size());
+                        if (kept.isEmpty()) XDeleteProperty(dpy, xid, a.wmState);
+                        else XChangeProperty(dpy, xid, a.wmState, XA_ATOM, 32, PropModeReplace,
+                                             reinterpret_cast<unsigned char*>(kept.data()), kept.size());
                     }
                 }
             }
 
-            XSizeHints *hints = XAllocSizeHints();
-            if (hints) {
+            if (XSizeHints* hints = XAllocSizeHints()) {
                 hints->flags = PMinSize | PMaxSize;
                 hints->min_width = 120;
                 hints->min_height = 80;
@@ -882,50 +812,36 @@ private:
             connect(m_watchTimer, &QTimer::timeout, this, [this]() {
                 if (m_embedded && m_embeddedXid != 0) {
                     ScopedXErrorIgnore guard;
-                    Display *dpy = sharedDisplay();
-                    if (dpy) {
-                        XWindowAttributes attrs;
-                        bool exists = (XGetWindowAttributes(dpy, m_embeddedXid, &attrs) != 0);
-                        bool unmappedByApp = (exists && m_hostVisible && !m_lastClipEmpty &&
-                                              attrs.map_state == IsUnmapped);
-                        if (!exists || unmappedByApp) {
-                            if (!exists) {
-                                m_embeddedXid = 0;
-                                m_watchTimer->stop();
-                                if (onProcessExited) onProcessExited();
-                                else this->close();
-                                return;
-                            }
-                            if (++m_unmappedTicks >= 3) {
-                                m_embeddedXid = 0;
-                                m_watchTimer->stop();
-                                if (onProcessExited) onProcessExited();
-                                else this->close();
-                                return;
-                            }
-                        } else {
+                    if (Display* dpy = sharedDisplay()) {
+                        XWindowAttributes attr;
+                        bool exists = (XGetWindowAttributes(dpy, m_embeddedXid, &attr) != 0);
+                        bool unmapped = (exists && m_hostVisible && !m_lastClipEmpty && attr.map_state == IsUnmapped);
+
+                        if (!exists || (unmapped && ++m_unmappedTicks >= 3)) {
+                            m_embeddedXid = 0;
+                            m_watchTimer->stop();
+                            if (onProcessExited) onProcessExited();
+                            else close();
+                            return;
+                        }
+                        if (!unmapped) {
                             m_unmappedTicks = 0;
-                            if (attrs.x != 0 || attrs.y != 0) {
+                            if (attr.x != 0 || attr.y != 0) {
                                 qreal dpr = devicePixelRatioF();
-                                int physW = qMax(1, qRound(width() * dpr));
-                                int physH = qMax(1, qRound(height() * dpr));
                                 XMoveResizeWindow(dpy, m_embeddedXid, 0, 0,
-                                                  static_cast<unsigned int>(physW),
-                                                  static_cast<unsigned int>(physH));
+                                                  static_cast<unsigned int>(qMax(1, qRound(width() * dpr))),
+                                                  static_cast<unsigned int>(qMax(1, qRound(height() * dpr))));
                                 XFlush(dpy);
                             }
                         }
 
                         Window focused = 0;
-                        int revertTo = 0;
-                        XGetInputFocus(dpy, &focused, &revertTo);
-                        bool hasNativeFocus = (focused != 0 && focused != PointerRoot &&
-                                               isWindowOrDescendant(dpy, focused, m_embeddedXid));
-
-                        if (hasNativeFocus && !m_hadNativeFocus && onNativeFocus) {
-                            onNativeFocus();
-                        }
-                        m_hadNativeFocus = hasNativeFocus;
+                        int rev = 0;
+                        XGetInputFocus(dpy, &focused, &rev);
+                        bool hasFocus = (focused != 0 && focused != PointerRoot &&
+                                         isWindowOrDescendant(dpy, focused, m_embeddedXid));
+                        if (hasFocus && !m_hadNativeFocus && onNativeFocus) onNativeFocus();
+                        m_hadNativeFocus = hasFocus;
                     }
                 }
 
@@ -937,7 +853,7 @@ private:
                             m_watchTimer->stop();
                             m_pollTimer->stop();
                             if (onProcessExited) onProcessExited();
-                            else this->close();
+                            else close();
                         } else {
                             m_processExitedEarly = true;
                         }
@@ -953,20 +869,16 @@ private:
         if (!f.is_open()) return 0;
         std::string line;
         std::getline(f, line);
-        auto rparen = line.rfind(')');
-        if (rparen == std::string::npos) return 0;
-
-        char state = 0;
+        auto rp = line.rfind(')');
+        if (rp == std::string::npos) return 0;
+        char st = 0;
         pid_t ppid = 0;
-        if (sscanf(line.c_str() + rparen + 2, "%c %d", &state, &ppid) == 2) {
-            return ppid;
-        }
-        return 0;
+        return (sscanf(line.c_str() + rp + 2, "%c %d", &st, &ppid) == 2) ? ppid : 0;
     }
 
-    static bool isPidOrDescendant(pid_t candidate, pid_t rootPid) {
-        if (rootPid <= 1 || candidate <= 1) return false;
-        pid_t cur = candidate;
+    static bool isPidOrDescendant(pid_t cand, pid_t rootPid) {
+        if (rootPid <= 1 || cand <= 1) return false;
+        pid_t cur = cand;
         for (int depth = 0; depth < 16 && cur > 1; ++depth) {
             if (cur == rootPid) return true;
             cur = getParentPid(cur);
@@ -974,98 +886,88 @@ private:
         return false;
     }
 
-    static pid_t getWindowPid(Display *dpy, Window w, Atom pidAtom) {
+    static pid_t getWindowPid(Display* dpy, Window w, Atom pidAtom) {
         if (pidAtom == 0) return 0;
-        Atom actualType = 0;
-        int actualFormat = 0;
-        unsigned long nItems = 0, bytesAfter = 0;
-        unsigned char *prop = nullptr;
+        Atom actual = 0;
+        int fmt = 0;
+        unsigned long n = 0, after = 0;
+        unsigned char* prop = nullptr;
         pid_t pid = 0;
-
         if (XGetWindowProperty(dpy, w, pidAtom, 0, 1, False, XA_CARDINAL,
-                               &actualType, &actualFormat, &nItems, &bytesAfter, &prop) == Success && prop) {
-            if (nItems > 0) {
-                pid = static_cast<pid_t>(*reinterpret_cast<unsigned long *>(prop));
-            }
+                               &actual, &fmt, &n, &after, &prop) == Success && prop) {
+            if (n > 0) pid = static_cast<pid_t>(*reinterpret_cast<unsigned long*>(prop));
             XFree(prop);
         }
         return pid;
     }
 
-    static Window searchTreeForPid(Display *dpy, Window current, pid_t rootPid, Atom pidAtom,
-                                   Window ignoreWin, const QSet<Window> &initialWindows) {
-        if (current == ignoreWin) return 0;
+    static Window searchTreeForPid(Display* dpy, Window cur, pid_t rootPid, Atom pidAtom,
+                                   Window ignoreWin, const QSet<Window>& initial) {
+        if (cur == ignoreWin) return 0;
 
-        if (!initialWindows.contains(current)) {
-            XWindowAttributes attrs;
-            if (XGetWindowAttributes(dpy, current, &attrs) &&
-                attrs.map_state == IsViewable && !attrs.override_redirect &&
-                attrs.width >= 100 && attrs.height >= 80 &&
-                !isRejectedWindowType(dpy, current)) {
-                pid_t winPid = getWindowPid(dpy, current, pidAtom);
-                if (winPid > 0 && isPidOrDescendant(winPid, rootPid)) {
-                    return current;
-                }
+        if (!initial.contains(cur)) {
+            XWindowAttributes attr;
+            if (XGetWindowAttributes(dpy, cur, &attr) &&
+                attr.map_state == IsViewable && !attr.override_redirect &&
+                attr.width >= 100 && attr.height >= 80 &&
+                !isRejectedWindowType(dpy, cur)) {
+                pid_t wp = getWindowPid(dpy, cur, pidAtom);
+                if (wp > 0 && isPidOrDescendant(wp, rootPid)) return cur;
             }
         }
 
-        Window rootReturn = 0, parentReturn = 0;
-        Window *children = nullptr;
-        unsigned int nChildren = 0;
+        Window rr = 0, pr = 0;
+        Window* kids = nullptr;
+        unsigned int n = 0;
         Window found = 0;
-
-        if (XQueryTree(dpy, current, &rootReturn, &parentReturn, &children, &nChildren) && children) {
-            for (int i = static_cast<int>(nChildren) - 1; i >= 0; --i) {
-                found = searchTreeForPid(dpy, children[i], rootPid, pidAtom, ignoreWin, initialWindows);
+        if (XQueryTree(dpy, cur, &rr, &pr, &kids, &n) && kids) {
+            for (int i = static_cast<int>(n) - 1; i >= 0; --i) {
+                found = searchTreeForPid(dpy, kids[i], rootPid, pidAtom, ignoreWin, initial);
                 if (found != 0) break;
             }
-            XFree(children);
+            XFree(kids);
         }
         return found;
     }
 
-    static Window findWindowForPidTree(pid_t rootPid, Window ignoreWin, const QSet<Window> &initialWindows) {
+    static Window findWindowForPidTree(pid_t rootPid, Window ignoreWin, const QSet<Window>& initial) {
         ScopedXErrorIgnore guard;
-        Display *dpy = sharedDisplay();
+        Display* dpy = sharedDisplay();
         if (!dpy) return 0;
 
-        Atom pidAtom = XInternAtom(dpy, "_NET_WM_PID", True);
+        Atom pidAtom = atoms(dpy).wmPid;
         Window root = DefaultRootWindow(dpy);
+        Window found = searchTreeForPid(dpy, root, rootPid, pidAtom, ignoreWin, initial);
+        if (found != 0) return found;
 
-        Window found = searchTreeForPid(dpy, root, rootPid, pidAtom, ignoreWin, initialWindows);
-
-        if (found == 0) {
-            Window rootReturn = 0, parentReturn = 0;
-            Window *children = nullptr;
-            unsigned int nChildren = 0;
-
-            if (XQueryTree(dpy, root, &rootReturn, &parentReturn, &children, &nChildren) && children) {
-                for (int i = static_cast<int>(nChildren) - 1; i >= 0; --i) {
-                    Window w = children[i];
-                    if (w == ignoreWin || w == wmCheckWindow() || initialWindows.contains(w)) continue;
-                    if (getWindowPid(dpy, w, pidAtom) == getpid()) continue;
-
-                    XWindowAttributes attrs;
-                    if (XGetWindowAttributes(dpy, w, &attrs) &&
-                        attrs.map_state == IsViewable && !attrs.override_redirect &&
-                        attrs.width >= 120 && attrs.height >= 90 &&
-                        !isRejectedWindowType(dpy, w)) {
-                        found = w;
-                        break;
-                    }
+        Window rr = 0, pr = 0;
+        Window* kids = nullptr;
+        unsigned int n = 0;
+        if (XQueryTree(dpy, root, &rr, &pr, &kids, &n) && kids) {
+            pid_t selfPid = getpid();
+            for (int i = static_cast<int>(n) - 1; i >= 0; --i) {
+                Window w = kids[i];
+                if (w == ignoreWin || w == wmCheckWindow() || initial.contains(w)) continue;
+                if (getWindowPid(dpy, w, pidAtom) == selfPid) continue;
+                XWindowAttributes attr;
+                if (XGetWindowAttributes(dpy, w, &attr) &&
+                    attr.map_state == IsViewable && !attr.override_redirect &&
+                    attr.width >= 120 && attr.height >= 90 &&
+                    !isRejectedWindowType(dpy, w)) {
+                    found = w;
+                    break;
                 }
-                XFree(children);
             }
+            XFree(kids);
         }
-
         return found;
     }
 
-    QVBoxLayout *m_layout = nullptr;
-    QLabel *m_status = nullptr;
-    QProcess *m_proc = nullptr;
-    QTimer *m_pollTimer = nullptr;
-    QTimer *m_watchTimer = nullptr;
+    QVBoxLayout* m_layout = nullptr;
+    QLabel* m_status = nullptr;
+    QProcess* m_proc = nullptr;
+    QTimer* m_pollTimer = nullptr;
+    QTimer* m_watchTimer = nullptr;
     QSet<Window> m_initialWindows;
     Window m_embeddedXid = 0;
     pid_t m_attachedPid = 0;

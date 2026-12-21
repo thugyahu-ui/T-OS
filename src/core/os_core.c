@@ -1,17 +1,35 @@
+#define _POSIX_C_SOURCE 200809L
 #include "os_core.h"
 
 #include <ctype.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <limits.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define TOS_MIN_BRIGHTNESS 20
+
+static int clamp_int(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
 static void exec_shell_bg(const char* cmd) {
+    int dn = open("/dev/null", O_RDWR);
+    if (dn >= 0) {
+        dup2(dn, STDIN_FILENO);
+        dup2(dn, STDOUT_FILENO);
+        dup2(dn, STDERR_FILENO);
+        if (dn > STDERR_FILENO) close(dn);
+    }
+
     const char* prefix = getenv("PREFIX");
     if (prefix && prefix[0]) {
         char sh[PATH_MAX];
@@ -44,31 +62,29 @@ static double read_cpu_percent(void) {
     FILE* f = fopen("/proc/stat", "r");
     if (!f) return 0.0;
 
-    unsigned long long user = 0, nice = 0, sys = 0, idle = 0, iowait = 0, irq = 0, softirq = 0, steal = 0;
-    int read = fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
-                      &user, &nice, &sys, &idle, &iowait, &irq, &softirq, &steal);
+    unsigned long long u = 0, n = 0, s = 0, id = 0, io = 0, irq = 0, sirq = 0, st = 0;
+    int got = fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &u, &n, &s, &id, &io, &irq, &sirq, &st);
     fclose(f);
-    if (read < 4) return 0.0;
+    if (got < 4) return 0.0;
 
-    unsigned long long idle_all = idle + iowait;
-    unsigned long long total = user + nice + sys + idle_all + irq + softirq + steal;
+    unsigned long long idle_all = id + io;
+    unsigned long long total = u + n + s + idle_all + irq + sirq + st;
 
-    if (prev_total == 0) {
+    if (prev_total == 0 || total <= prev_total || idle_all < prev_idle) {
         prev_idle = idle_all;
         prev_total = total;
         return 0.0;
     }
 
-    unsigned long long diff_idle = idle_all - prev_idle;
-    unsigned long long diff_total = total - prev_total;
+    unsigned long long di = idle_all - prev_idle;
+    unsigned long long dt = total - prev_total;
     prev_idle = idle_all;
     prev_total = total;
 
-    if (diff_total == 0) return 0.0;
-    double usage = (double)(diff_total - diff_idle) * 100.0 / (double)diff_total;
-    if (usage < 0.0) usage = 0.0;
-    if (usage > 100.0) usage = 100.0;
-    return usage;
+    double pct = (double)(dt - di) * 100.0 / (double)dt;
+    if (pct < 0.0) pct = 0.0;
+    if (pct > 100.0) pct = 100.0;
+    return pct;
 }
 
 static void read_ram_mb(long* used_mb, long* total_mb) {
@@ -78,22 +94,22 @@ static void read_ram_mb(long* used_mb, long* total_mb) {
     FILE* f = fopen("/proc/meminfo", "r");
     if (!f) return;
 
-    long mem_total_kb = 0, mem_avail_kb = -1, mem_free_kb = 0, buffers_kb = 0, cached_kb = 0;
+    long tot = 0, avail = -1, fre = 0, buf = 0, cac = 0;
     char line[256];
     while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "MemTotal: %ld kB", &mem_total_kb) == 1) continue;
-        if (sscanf(line, "MemAvailable: %ld kB", &mem_avail_kb) == 1) continue;
-        if (sscanf(line, "MemFree: %ld kB", &mem_free_kb) == 1) continue;
-        if (sscanf(line, "Buffers: %ld kB", &buffers_kb) == 1) continue;
-        if (sscanf(line, "Cached: %ld kB", &cached_kb) == 1) continue;
+        if (sscanf(line, "MemTotal: %ld kB", &tot) == 1) continue;
+        if (sscanf(line, "MemAvailable: %ld kB", &avail) == 1) continue;
+        if (sscanf(line, "MemFree: %ld kB", &fre) == 1) continue;
+        if (sscanf(line, "Buffers: %ld kB", &buf) == 1) continue;
+        if (sscanf(line, "Cached: %ld kB", &cac) == 1) continue;
     }
     fclose(f);
 
-    if (mem_avail_kb < 0) mem_avail_kb = mem_free_kb + buffers_kb + cached_kb;
-    if (mem_avail_kb > mem_total_kb) mem_avail_kb = mem_total_kb;
+    if (avail < 0) avail = fre + buf + cac;
+    if (avail > tot) avail = tot;
 
-    *total_mb = mem_total_kb / 1024;
-    *used_mb = (mem_total_kb - mem_avail_kb) / 1024;
+    *total_mb = tot / 1024;
+    *used_mb = (tot - avail) / 1024;
 }
 
 static void read_disk_gb(const char* path, double* used_gb, double* total_gb) {
@@ -103,21 +119,21 @@ static void read_disk_gb(const char* path, double* used_gb, double* total_gb) {
     struct statvfs st;
     if (statvfs(path ? path : "/", &st) != 0) return;
 
-    double total = (double)st.f_blocks * (double)st.f_frsize;
-    double avail = (double)st.f_bavail * (double)st.f_frsize;
-    *total_gb = total / (1024.0 * 1024.0 * 1024.0);
-    *used_gb = (total - avail) / (1024.0 * 1024.0 * 1024.0);
+    double tot = (double)st.f_blocks * (double)st.f_frsize;
+    double av = (double)st.f_bavail * (double)st.f_frsize;
+    *total_gb = tot / (1024.0 * 1024.0 * 1024.0);
+    *used_gb = (tot - av) / (1024.0 * 1024.0 * 1024.0);
 }
 
 static int is_battery_supply(const char* name) {
     if (strncmp(name, "BAT", 3) == 0 || strcmp(name, "battery") == 0) return 1;
-    char type_path[300];
-    snprintf(type_path, sizeof(type_path), "/sys/class/power_supply/%s/type", name);
-    FILE* ft = fopen(type_path, "r");
-    if (!ft) return 0;
+    char path[300];
+    snprintf(path, sizeof(path), "/sys/class/power_supply/%s/type", name);
+    FILE* f = fopen(path, "r");
+    if (!f) return 0;
     char buf[32] = {0};
-    int ok = (fgets(buf, sizeof(buf), ft) != NULL && strncmp(buf, "Battery", 7) == 0);
-    fclose(ft);
+    int ok = (fgets(buf, sizeof(buf), f) != NULL && strncmp(buf, "Battery", 7) == 0);
+    fclose(f);
     return ok;
 }
 
@@ -130,25 +146,22 @@ static void read_battery(int* percent, int* charging) {
 
     struct dirent* ent;
     while ((ent = readdir(d)) != NULL) {
-        if (ent->d_name[0] == '.') continue;
-        if (!is_battery_supply(ent->d_name)) continue;
+        if (ent->d_name[0] == '.' || !is_battery_supply(ent->d_name)) continue;
 
-        char cap_path[300], status_path[300];
-        snprintf(cap_path, sizeof(cap_path), "/sys/class/power_supply/%s/capacity", ent->d_name);
-        snprintf(status_path, sizeof(status_path), "/sys/class/power_supply/%s/status", ent->d_name);
+        char cp[300], sp[300];
+        snprintf(cp, sizeof(cp), "/sys/class/power_supply/%s/capacity", ent->d_name);
+        snprintf(sp, sizeof(sp), "/sys/class/power_supply/%s/status", ent->d_name);
 
-        FILE* fc = fopen(cap_path, "r");
+        FILE* fc = fopen(cp, "r");
         if (!fc) continue;
         if (fscanf(fc, "%d", percent) != 1) *percent = -1;
         fclose(fc);
         if (*percent < 0) continue;
 
-        FILE* fs = fopen(status_path, "r");
+        FILE* fs = fopen(sp, "r");
         if (fs) {
             char st[32] = {0};
-            if (fgets(st, sizeof(st), fs)) {
-                if (strncmp(st, "Charging", 8) == 0) *charging = 1;
-            }
+            if (fgets(st, sizeof(st), fs) && strncmp(st, "Charging", 8) == 0) *charging = 1;
             fclose(fs);
         }
         break;
@@ -165,11 +178,10 @@ void tos_get_sys_stats(TosSysStats* out, const char* disk_path) {
     read_battery(&out->battery_percent, &out->battery_charging);
 }
 
-static int is_numeric_str(const char* s) {
+static int is_digits(const char* s) {
     if (!s || !*s) return 0;
-    while (*s) {
+    for (; *s; ++s) {
         if (!isdigit((unsigned char)*s)) return 0;
-        s++;
     }
     return 1;
 }
@@ -186,38 +198,34 @@ int tos_list_processes(TosProcInfo* out, int max_count) {
     int count = 0;
     struct dirent* ent;
     while ((ent = readdir(d)) != NULL && count < max_count) {
-        if (!is_numeric_str(ent->d_name)) continue;
+        if (!is_digits(ent->d_name)) continue;
 
         int pid = atoi(ent->d_name);
-        char comm_path[128], statm_path[128];
-        snprintf(comm_path, sizeof(comm_path), "/proc/%d/comm", pid);
-        snprintf(statm_path, sizeof(statm_path), "/proc/%d/statm", pid);
+        if (pid <= 0) continue;
 
-        FILE* fc = fopen(comm_path, "r");
+        char cp[64], mp[64];
+        snprintf(cp, sizeof(cp), "/proc/%d/comm", pid);
+        snprintf(mp, sizeof(mp), "/proc/%d/statm", pid);
+
+        FILE* fc = fopen(cp, "r");
         if (!fc) continue;
-
         char name[64] = {0};
-        if (!fgets(name, sizeof(name), fc)) {
-            fclose(fc);
-            continue;
-        }
+        if (!fgets(name, sizeof(name), fc)) { fclose(fc); continue; }
         fclose(fc);
         name[strcspn(name, "\r\n")] = '\0';
 
-        long size_pages = 0, rss_pages = 0;
-        FILE* fm = fopen(statm_path, "r");
+        long sz = 0, rss = 0;
+        FILE* fm = fopen(mp, "r");
         if (fm) {
-            if (fscanf(fm, "%ld %ld", &size_pages, &rss_pages) != 2) rss_pages = 0;
+            if (fscanf(fm, "%ld %ld", &sz, &rss) != 2 || rss < 0) rss = 0;
             fclose(fm);
         }
 
         out[count].pid = pid;
-        strncpy(out[count].name, name, sizeof(out[count].name) - 1);
-        out[count].name[sizeof(out[count].name) - 1] = '\0';
-        out[count].rss_mb = (rss_pages * page_kb) / 1024;
+        snprintf(out[count].name, sizeof(out[count].name), "%s", name);
+        out[count].rss_mb = (rss * page_kb) / 1024;
         count++;
     }
-
     closedir(d);
     return count;
 }
@@ -231,40 +239,45 @@ static int find_backlight_dir(char* out_path, size_t out_sz) {
     DIR* d = opendir("/sys/class/backlight");
     if (!d) return 0;
 
+    long best_max = -1;
+    char best[256] = {0};
+
     struct dirent* ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
-        snprintf(out_path, out_sz, "/sys/class/backlight/%s", ent->d_name);
-        closedir(d);
-        return 1;
+        char mp[300];
+        snprintf(mp, sizeof(mp), "/sys/class/backlight/%s/max_brightness", ent->d_name);
+        FILE* f = fopen(mp, "r");
+        if (!f) continue;
+        long mv = 0;
+        if (fscanf(f, "%ld", &mv) == 1 && mv > best_max) {
+            best_max = mv;
+            snprintf(best, sizeof(best), "/sys/class/backlight/%s", ent->d_name);
+        }
+        fclose(f);
     }
     closedir(d);
-    return 0;
-}
 
-#define TOS_MIN_BRIGHTNESS 20
+    if (best[0] == '\0') return 0;
+    snprintf(out_path, out_sz, "%s", best);
+    return 1;
+}
 
 int tos_get_brightness(void) {
     char base[256];
     if (find_backlight_dir(base, sizeof(base))) {
-        char cur_path[300], max_path[300];
-        snprintf(cur_path, sizeof(cur_path), "%s/brightness", base);
-        snprintf(max_path, sizeof(max_path), "%s/max_brightness", base);
+        char cp[300], mp[300];
+        snprintf(cp, sizeof(cp), "%s/brightness", base);
+        snprintf(mp, sizeof(mp), "%s/max_brightness", base);
 
-        long cur = 0, max_v = 0;
-        FILE* f1 = fopen(cur_path, "r");
-        FILE* f2 = fopen(max_path, "r");
+        long cur = 0, mv = 0;
+        FILE* f1 = fopen(cp, "r");
+        FILE* f2 = fopen(mp, "r");
         if (f1 && f2) {
-            int ok1 = (fscanf(f1, "%ld", &cur) == 1);
-            int ok2 = (fscanf(f2, "%ld", &max_v) == 1);
+            int ok = (fscanf(f1, "%ld", &cur) == 1 && fscanf(f2, "%ld", &mv) == 1 && mv > 0);
             fclose(f1);
             fclose(f2);
-            if (ok1 && ok2 && max_v > 0) {
-                int pct = (int)((cur * 100L + max_v / 2L) / max_v);
-                if (pct < 0) pct = 0;
-                if (pct > 100) pct = 100;
-                return pct;
-            }
+            if (ok) return clamp_int((int)((cur * 100L + mv / 2L) / mv), 0, 100);
         } else {
             if (f1) fclose(f1);
             if (f2) fclose(f2);
@@ -274,48 +287,40 @@ int tos_get_brightness(void) {
     FILE* p = popen("xrandr --verbose 2>/dev/null | grep -m1 -i 'Brightness:' | awk '{print $2}'", "r");
     if (p) {
         double val = -1.0;
-        if (fscanf(p, "%lf", &val) == 1 && val >= 0.0) {
-            pclose(p);
-            int pct = (int)(val * 100.0 + 0.5);
-            if (pct < 0) pct = 0;
-            if (pct > 100) pct = 100;
-            return pct;
-        }
+        int ok = (fscanf(p, "%lf", &val) == 1 && val >= 0.0);
         pclose(p);
+        if (ok) return clamp_int((int)(val * 100.0 + 0.5), 0, 100);
     }
-
     return -1;
 }
 
 int tos_set_brightness(int percent) {
-    if (percent < TOS_MIN_BRIGHTNESS) percent = TOS_MIN_BRIGHTNESS;
-    if (percent > 100) percent = 100;
+    percent = clamp_int(percent, TOS_MIN_BRIGHTNESS, 100);
 
     char base[256];
     if (find_backlight_dir(base, sizeof(base))) {
-        char cur_path[300], max_path[300];
-        snprintf(cur_path, sizeof(cur_path), "%s/brightness", base);
-        snprintf(max_path, sizeof(max_path), "%s/max_brightness", base);
+        char cp[300], mp[300];
+        snprintf(cp, sizeof(cp), "%s/brightness", base);
+        snprintf(mp, sizeof(mp), "%s/max_brightness", base);
 
-        long max_v = 0;
-        FILE* fm = fopen(max_path, "r");
+        long mv = 0;
+        FILE* fm = fopen(mp, "r");
         if (fm) {
-            if (fscanf(fm, "%ld", &max_v) == 1 && max_v > 0) {
-                fclose(fm);
-                long min_hw = (max_v * TOS_MIN_BRIGHTNESS + 99L) / 100L;
+            int ok = (fscanf(fm, "%ld", &mv) == 1 && mv > 0);
+            fclose(fm);
+            if (ok) {
+                long min_hw = (mv * TOS_MIN_BRIGHTNESS + 99L) / 100L;
                 if (min_hw < 1) min_hw = 1;
-                long target = (max_v * percent + 50L) / 100L;
-                if (target < min_hw) target = min_hw;
-                if (target > max_v) target = max_v;
+                long tgt = (mv * percent + 50L) / 100L;
+                if (tgt < min_hw) tgt = min_hw;
+                if (tgt > mv) tgt = mv;
 
-                FILE* fc = fopen(cur_path, "w");
+                FILE* fc = fopen(cp, "w");
                 if (fc) {
-                    fprintf(fc, "%ld\n", target);
+                    fprintf(fc, "%ld\n", tgt);
                     fclose(fc);
                     return 0;
                 }
-            } else {
-                fclose(fm);
             }
         }
     }
@@ -335,43 +340,35 @@ int tos_get_volume(void) {
     FILE* p = popen("wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{print int($2*100+0.5)}'", "r");
     if (p) {
         int vol = -1;
-        if (fscanf(p, "%d", &vol) == 1 && vol >= 0) {
-            pclose(p);
-            return vol > 100 ? 100 : vol;
-        }
+        int ok = (fscanf(p, "%d", &vol) == 1 && vol >= 0);
         pclose(p);
+        if (ok) return clamp_int(vol, 0, 100);
     }
 
-    p = popen("pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | grep -o '[0-9]\\+%' | head -n1", "r");
+    p = popen("pactl get-sink-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -o '[0-9]\\+%' | head -n1", "r");
     if (p) {
         int vol = -1;
-        if (fscanf(p, "%d%%", &vol) == 1) {
-            pclose(p);
-            return vol;
-        }
+        int ok = (fscanf(p, "%d%%", &vol) == 1 && vol >= 0);
         pclose(p);
+        if (ok) return clamp_int(vol, 0, 100);
     }
 
     p = popen("amixer get Master 2>/dev/null | grep -o '[0-9]\\+%' | head -n1", "r");
     if (p) {
         int vol = -1;
-        if (fscanf(p, "%d%%", &vol) == 1) {
-            pclose(p);
-            return vol;
-        }
+        int ok = (fscanf(p, "%d%%", &vol) == 1 && vol >= 0);
         pclose(p);
+        if (ok) return clamp_int(vol, 0, 100);
     }
     return -1;
 }
 
 int tos_set_volume(int percent) {
-    if (percent < 0) percent = 0;
-    if (percent > 100) percent = 100;
-
+    percent = clamp_int(percent, 0, 100);
     char cmd[256];
     snprintf(cmd, sizeof(cmd),
         "wpctl set-volume @DEFAULT_AUDIO_SINK@ %d%% 2>/dev/null || "
-        "pactl set-sink-volume @DEFAULT_SINK@ %d%% 2>/dev/null || "
+        "pactl set-sink-volume @DEFAULT_AUDIO_SINK@ %d%% 2>/dev/null || "
         "amixer set Master %d%% >/dev/null 2>&1",
         percent, percent, percent);
     return run_bg_cmd(cmd);

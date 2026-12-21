@@ -7,18 +7,16 @@
 #include <memory>
 
 QString DesktopShell::queryActiveNetwork() const {
-    QString nmcliBin = QStandardPaths::findExecutable("nmcli");
-    if (nmcliBin.isEmpty()) return "Unavailable";
+    QString nmcli = QStandardPaths::findExecutable("nmcli");
+    if (nmcli.isEmpty()) return "Unavailable";
     QProcess p;
-    p.start(nmcliBin, {"-t", "-f", "NAME,TYPE", "connection", "show", "--active"});
+    p.start(nmcli, {"-t", "-f", "NAME,TYPE", "connection", "show", "--active"});
     if (p.waitForFinished(400)) {
-        QString out = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
-        for (const QString& line : out.split('\n', Qt::SkipEmptyParts)) {
-            if (!line.contains(":loopback")) {
-                QStringList parts = line.split(':');
-                if (parts.size() >= 2) return parts[0] + " (" + parts[1] + ")";
-                return line;
-            }
+        for (const QString& line : QString::fromUtf8(p.readAllStandardOutput()).trimmed().split('\n', Qt::SkipEmptyParts)) {
+            if (line.contains(":loopback")) continue;
+            QStringList parts = splitNmcliEscaped(line);
+            if (parts.size() >= 2) return sanitizeSingleLine(parts[0] + " (" + parts[1] + ")", 40);
+            return sanitizeSingleLine(line, 40);
         }
     }
     return "Disconnected";
@@ -44,71 +42,52 @@ void DesktopShell::refreshControlCenter() {
 }
 
 QStringList DesktopShell::splitNmcliEscaped(const QString& line) {
-    QStringList fields;
+    QStringList out;
     QString cur;
-    bool escaped = false;
-    for (int i = 0; i < line.size(); ++i) {
-        QChar c = line[i];
-        if (escaped) {
-            cur.append(c);
-            escaped = false;
-        } else if (c == '\\') {
-            escaped = true;
-        } else if (c == ':') {
-            fields.append(cur);
-            cur.clear();
-        } else {
-            cur.append(c);
-        }
+    bool esc = false;
+    for (QChar c : line) {
+        if (esc) { cur.append(c); esc = false; }
+        else if (c == '\\') { esc = true; }
+        else if (c == ':') { out.append(cur); cur.clear(); }
+        else { cur.append(c); }
     }
-    fields.append(cur);
-    return fields;
+    out.append(cur);
+    return out;
 }
 
 void DesktopShell::openWifiManager() {
-    const QString winIdKey = "wifi_manager";
-    for (OSWindow* existing : m_windows) {
-        if (existing->spec.id == winIdKey) {
-            if (existing->isMinimized) existing->restore();
-            else existing->focusWindow();
+    const QString key = "wifi_manager";
+    for (OSWindow* ex : m_windows) {
+        if (ex->spec.id == key) {
+            if (ex->isMinimized) ex->restore();
+            else ex->focusWindow();
             return;
         }
     }
 
     QVBoxLayout* lay = nullptr;
     OSWindow* win = spawnScriptWindow("Network & Wi-Fi", 440, 470, lay, "NET", "#0ea5e9");
-    win->spec.id = winIdKey;
+    win->spec.id = key;
     if (!lay) return;
     lay->setContentsMargins(16, 14, 16, 14);
     lay->setSpacing(10);
 
-    QString secBtnCss = QString(
-        "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px 11px; font-size: 11px; font-weight: 600; }"
-        "QPushButton:hover { border-color: %4; }"
-        "QPushButton:disabled { opacity: 0.45; }")
-        .arg(m_theme.surfaceElevated(), m_theme.textPrimary(), m_theme.borderHex(), m_theme.effectiveAccent());
-    QString priBtnCss = QString(
-        "QPushButton { background: %1; color: %2; border: none; border-radius: 6px; padding: 5px 12px; font-size: 11px; font-weight: 600; }"
-        "QPushButton:hover { background: %3; }")
-        .arg(m_theme.effectiveAccent(), m_theme.accentButtonText(), m_theme.accentHoverHex());
-
     auto* activeLbl = new QLabel("Active: " + queryActiveNetwork(), win->contentWidget());
-    activeLbl->setStyleSheet(QString("color: %1; font-size: 13px; font-weight: 700; background: transparent;").arg(m_theme.textPrimary()));
+    activeLbl->setTextFormat(Qt::PlainText);
     lay->addWidget(activeLbl);
 
-    auto* statusLbl = new QLabel("Scanning Wi-Fi networks...", win->contentWidget());
+    auto* statusLbl = new QLabel("Scanning...", win->contentWidget());
+    statusLbl->setTextFormat(Qt::PlainText);
     statusLbl->setWordWrap(true);
-    statusLbl->setStyleSheet(QString("color: %1; font-size: 11px; background: transparent;").arg(m_theme.textSecondary()));
     lay->addWidget(statusLbl);
 
     auto* ctrlRow = new QHBoxLayout();
     ctrlRow->setSpacing(6);
-    auto* btnRadio  = new QPushButton("Wi-Fi: ...", win->contentWidget());
+    auto* btnRadio = new QPushButton("Wi-Fi: ...", win->contentWidget());
     auto* btnRescan = new QPushButton("Rescan", win->contentWidget());
-    auto* btnDisc   = new QPushButton("Disconnect", win->contentWidget());
+    auto* btnDisc = new QPushButton("Disconnect", win->contentWidget());
     for (auto* b : {btnRadio, btnRescan, btnDisc}) {
         b->setCursor(Qt::PointingHandCursor);
-        b->setStyleSheet(secBtnCss);
         ctrlRow->addWidget(b);
     }
     ctrlRow->addStretch();
@@ -118,12 +97,6 @@ void DesktopShell::openWifiManager() {
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->viewport()->setAutoFillBackground(false);
-    scroll->setStyleSheet(QString(
-        "QScrollArea { background: transparent; border: none; }"
-        "QScrollBar:vertical { width: 5px; background: transparent; }"
-        "QScrollBar::handle:vertical { background: %1; border-radius: 2px; min-height: 24px; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }")
-        .arg(m_theme.borderHex()));
 
     auto* listHost = new QWidget(scroll);
     listHost->setStyleSheet("background: transparent;");
@@ -141,234 +114,215 @@ void DesktopShell::openWifiManager() {
     QPointer<QPushButton> safeRescan(btnRescan);
     QPointer<QWidget> safeHost(listHost);
 
-    auto queryRadioState = []() -> QString {
-        QString nmcliBin = QStandardPaths::findExecutable("nmcli");
-        if (nmcliBin.isEmpty()) return {};
+    auto styleChrome = [activeLbl, statusLbl, btnRadio, btnRescan, btnDisc, scroll](const OSTheme& t) {
+        activeLbl->setStyleSheet(QString("color: %1; font-size: 13px; font-weight: 700; background: transparent;").arg(t.textPrimary()));
+        statusLbl->setStyleSheet(QString("color: %1; font-size: 11px; background: transparent;").arg(t.textSecondary()));
+        QString bCss = OSStyle::btn(t, false, 6, 11, 11);
+        for (auto* b : {btnRadio, btnRescan, btnDisc}) b->setStyleSheet(bCss);
+        scroll->setStyleSheet(OSStyle::scroll(t));
+    };
+    styleChrome(m_theme);
+
+    auto queryRadio = []() -> QString {
+        QString nmcli = QStandardPaths::findExecutable("nmcli");
+        if (nmcli.isEmpty()) return {};
         QProcess rp;
-        rp.start(nmcliBin, {"radio", "wifi"});
-        if (rp.waitForFinished(500)) {
-            return QString::fromUtf8(rp.readAllStandardOutput()).trimmed().toLower();
-        }
-        return {};
+        rp.start(nmcli, {"radio", "wifi"});
+        return rp.waitForFinished(500) ? QString::fromUtf8(rp.readAllStandardOutput()).trimmed().toLower() : QString();
     };
 
-    auto connectToWifi = [this, safeWin, safeActive, safeStatus, scanFn](const QString& ssid, const QString& security) {
+    auto connectWifi = [this, safeWin, safeActive, safeStatus, scanFn](const QString& ssid, const QString& sec) {
         if (!safeWin || ssid.isEmpty()) return;
-        QString nmcliBin = QStandardPaths::findExecutable("nmcli");
-        if (nmcliBin.isEmpty()) return;
+        QString nmcli = QStandardPaths::findExecutable("nmcli");
+        if (nmcli.isEmpty()) return;
 
-        bool hasSavedProfile = false;
+        bool saved = false;
         {
             QProcess chk;
-            chk.start(nmcliBin, {"-t", "-f", "NAME", "connection", "show"});
+            chk.start(nmcli, {"-t", "-f", "NAME", "connection", "show"});
             if (chk.waitForFinished(600)) {
-                const QStringList saved = QString::fromUtf8(chk.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-                hasSavedProfile = saved.contains(ssid);
+                saved = QString::fromUtf8(chk.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts).contains(ssid);
             }
         }
 
         QStringList args = {"device", "wifi", "connect", ssid};
-        bool needsPass = !security.isEmpty() && security != "--" && !hasSavedProfile;
-        if (needsPass) {
+        if (!sec.isEmpty() && sec != "--" && !saved) {
             bool ok = false;
             QString pw = QInputDialog::getText(
-                safeWin, "Connect to Wi-Fi",
-                QString("Password for \"%1\" (%2):").arg(ssid, security),
+                safeWin, "Connect Wi-Fi",
+                QString("Password for %1 (%2):").arg(sanitizeSingleLine(ssid, 40), sanitizeSingleLine(sec, 24)),
                 QLineEdit::Password, "", &ok);
             if (!ok) return;
-            if (!pw.isEmpty()) {
-                args << "password" << pw;
-            }
+            if (!pw.isEmpty()) args << "password" << pw;
         }
 
-        if (safeStatus) safeStatus->setText("Connecting to " + ssid + "...");
+        if (safeStatus) safeStatus->setText("Connecting to " + sanitizeSingleLine(ssid, 40) + "...");
         auto* cp = new QProcess(safeWin);
         cp->setProcessChannelMode(QProcess::MergedChannels);
         connect(cp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), safeWin,
                 [this, cp, ssid, safeActive, safeStatus, scanFn](int code, QProcess::ExitStatus) {
-            QString out = QString::fromUtf8(cp->readAllStandardOutput()).trimmed();
+            QString out = sanitizeSingleLine(QString::fromUtf8(cp->readAllStandardOutput()), 120);
             cp->deleteLater();
-            QString activeNet = queryActiveNetwork();
-            if (safeActive) safeActive->setText("Active: " + activeNet);
-            if (m_netLabel) m_netLabel->setText("Network: " + activeNet);
-            if (code == 0) {
-                if (safeStatus) safeStatus->setText("Connected to " + ssid + ".");
-            } else {
-                if (safeStatus) safeStatus->setText("Connection failed: " + (out.isEmpty() ? "Check password or adapter." : out.left(140)));
+            QString net = queryActiveNetwork();
+            if (safeActive) safeActive->setText("Active: " + net);
+            if (m_netLabel) m_netLabel->setText("Network: " + net);
+            if (safeStatus) {
+                safeStatus->setText(code == 0
+                    ? ("Connected to " + sanitizeSingleLine(ssid, 40))
+                    : ("Failed: " + (out.isEmpty() ? "check password or adapter" : out)));
             }
             if (*scanFn) (*scanFn)(false);
         });
-        cp->start(nmcliBin, args);
+        cp->start(nmcli, args);
     };
 
     *scanFn = [this, safeWin, safeActive, safeStatus, safeRadio, safeRescan, safeHost, listLay,
-               secBtnCss, priBtnCss, queryRadioState, connectToWifi](bool forceRescan) {
+               queryRadio, connectWifi](bool rescan) {
         if (!safeWin || !safeHost) return;
-
-        QString nmcliBin = QStandardPaths::findExecutable("nmcli");
-        if (nmcliBin.isEmpty()) {
+        QString nmcli = QStandardPaths::findExecutable("nmcli");
+        if (nmcli.isEmpty()) {
             if (safeRadio) { safeRadio->setText("Wi-Fi: N/A"); safeRadio->setEnabled(false); }
-            if (safeStatus) safeStatus->setText("NetworkManager (nmcli) is not installed on this host.");
+            if (safeStatus) safeStatus->setText("nmcli not installed.");
             return;
         }
 
-        QString radio = queryRadioState();
+        QString radio = queryRadio();
         if (safeRadio) {
             safeRadio->setEnabled(true);
             safeRadio->setText(radio == "enabled" ? "Wi-Fi: On" : "Wi-Fi: Off");
         }
         if (safeActive) safeActive->setText("Active: " + queryActiveNetwork());
         if (safeRescan) safeRescan->setEnabled(false);
-        if (safeStatus) safeStatus->setText(forceRescan ? "Scanning nearby Wi-Fi networks..." : "Refreshing Wi-Fi list...");
+        if (safeStatus) safeStatus->setText(rescan ? "Scanning..." : "Refreshing...");
 
         auto* sp = new QProcess(safeWin);
         sp->setProcessChannelMode(QProcess::MergedChannels);
         QStringList args = {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"};
-        if (forceRescan) args << "--rescan" << "yes";
+        if (rescan) args << "--rescan" << "yes";
 
         connect(sp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), safeWin,
-                [this, sp, safeWin, safeStatus, safeRescan, safeHost, listLay,
-                 secBtnCss, priBtnCss, radio, connectToWifi](int code, QProcess::ExitStatus) {
+                [this, sp, safeWin, safeStatus, safeRescan, safeHost, listLay, radio, connectWifi](int code, QProcess::ExitStatus) {
             QString out = QString::fromUtf8(sp->readAllStandardOutput());
             sp->deleteLater();
             if (safeRescan) safeRescan->setEnabled(true);
             if (!safeWin || !safeHost) return;
 
-            QLayoutItem* item;
-            while ((item = listLay->takeAt(0)) != nullptr) {
-                if (item->widget()) item->widget()->deleteLater();
-                delete item;
+            QLayoutItem* it;
+            while ((it = listLay->takeAt(0)) != nullptr) {
+                if (it->widget()) it->widget()->deleteLater();
+                delete it;
             }
 
-            struct WifiNet {
-                QString ssid;
-                int signal = 0;
-                QString security;
-                bool active = false;
-            };
-            QHash<QString, WifiNet> bySsid;
-            for (const QString& rawLine : out.split('\n', Qt::SkipEmptyParts)) {
-                QStringList cols = splitNmcliEscaped(rawLine);
+            struct WifiNet { QString ssid; int sig = 0; QString sec; bool active = false; };
+            QHash<QString, WifiNet> map;
+            for (const QString& line : out.split('\n', Qt::SkipEmptyParts)) {
+                QStringList cols = splitNmcliEscaped(line);
                 if (cols.size() < 4) continue;
                 QString ssid = cols[1].trimmed();
                 if (ssid.isEmpty()) continue;
-                WifiNet n;
-                n.active   = (cols[0].trimmed() == "*");
-                n.ssid     = ssid;
-                n.signal   = cols[2].trimmed().toInt();
-                n.security = cols[3].trimmed();
-                if (!bySsid.contains(ssid) || n.active || (!bySsid[ssid].active && n.signal > bySsid[ssid].signal)) {
-                    bySsid[ssid] = n;
-                }
+                WifiNet n{ssid, cols[2].trimmed().toInt(), cols[3].trimmed(), cols[0].trimmed() == "*"};
+                if (!map.contains(ssid) || n.active || (!map[ssid].active && n.sig > map[ssid].sig)) map[ssid] = n;
             }
 
             QVector<WifiNet> nets;
-            nets.reserve(bySsid.size());
-            for (auto it = bySsid.constBegin(); it != bySsid.constEnd(); ++it) nets.push_back(it.value());
+            nets.reserve(map.size());
+            for (auto i = map.constBegin(); i != map.constEnd(); ++i) nets.push_back(i.value());
             std::sort(nets.begin(), nets.end(), [](const WifiNet& a, const WifiNet& b) {
-                if (a.active != b.active) return a.active;
-                return a.signal > b.signal;
+                return a.active != b.active ? a.active : (a.sig > b.sig);
             });
 
             if (nets.isEmpty()) {
-                QString msg = (radio == "disabled")
-                    ? "Wi-Fi radio is turned off."
-                    : (code != 0
-                        ? "No Wi-Fi adapter detected (e.g. wired Ethernet or QEMU virtual NIC)."
-                        : "No Wi-Fi networks found nearby.");
+                QString msg = (radio == "disabled") ? "Wi-Fi is off."
+                    : (code != 0 ? "No Wi-Fi adapter detected." : "No networks found.");
                 if (safeStatus) safeStatus->setText(msg);
-                auto* emptyLbl = new QLabel(msg, safeHost);
-                emptyLbl->setAlignment(Qt::AlignCenter);
-                emptyLbl->setWordWrap(true);
-                emptyLbl->setStyleSheet(QString("color: %1; font-size: 11px; padding: 28px 12px; background: transparent;")
+                auto* lbl = new QLabel(msg, safeHost);
+                lbl->setAlignment(Qt::AlignCenter);
+                lbl->setWordWrap(true);
+                lbl->setStyleSheet(QString("color: %1; font-size: 11px; padding: 24px 12px; background: transparent;")
                     .arg(m_theme.textSecondary()));
-                listLay->addWidget(emptyLbl);
+                listLay->addWidget(lbl);
                 listLay->addStretch();
                 return;
             }
 
-            if (safeStatus) safeStatus->setText(QString("Found %1 Wi-Fi network(s).").arg(nets.size()));
+            if (safeStatus) safeStatus->setText(QString("%1 network(s) found").arg(nets.size()));
+            QString secCss = OSStyle::btn(m_theme, false, 5, 11, 11);
+            QString priCss = OSStyle::btn(m_theme, true, 5, 12, 11);
 
             for (const WifiNet& net : nets) {
                 auto* card = new QFrame(safeHost);
-                card->setStyleSheet(QString(
-                    "QFrame { background: %1; border: 1px solid %2; border-radius: 8px; }")
-                    .arg(m_theme.surfaceCard(), net.active ? m_theme.effectiveAccent() : m_theme.borderHex()));
+                card->setStyleSheet(OSStyle::card(m_theme, net.active ? m_theme.effectiveAccent() : ""));
                 auto* rl = new QHBoxLayout(card);
                 rl->setContentsMargins(12, 9, 10, 9);
                 rl->setSpacing(8);
 
-                auto* infoCol = new QVBoxLayout();
-                infoCol->setSpacing(2);
-                auto* nameLbl = new QLabel(net.ssid, card);
+                auto* col = new QVBoxLayout();
+                col->setSpacing(2);
+                auto* nameLbl = new QLabel(sanitizeSingleLine(net.ssid, 40), card);
+                nameLbl->setTextFormat(Qt::PlainText);
                 nameLbl->setStyleSheet(QString("color: %1; font-size: 12px; font-weight: 600; background: transparent; border: none;")
                     .arg(m_theme.textPrimary()));
-                QString secTxt = (net.security.isEmpty() || net.security == "--") ? "Open" : net.security;
-                QString metaTxt = QString("%1%2  ·  %3%")
-                    .arg(net.active ? "Connected  ·  " : "", secTxt)
-                    .arg(net.signal);
-                auto* metaLbl = new QLabel(metaTxt, card);
+                QString secTxt = (net.sec.isEmpty() || net.sec == "--") ? "Open" : sanitizeSingleLine(net.sec, 20);
+                auto* metaLbl = new QLabel(QString("%1%2 | %3%").arg(net.active ? "Connected | " : "", secTxt).arg(net.sig), card);
+                metaLbl->setTextFormat(Qt::PlainText);
                 metaLbl->setStyleSheet(QString("color: %1; font-size: 10px; background: transparent; border: none;")
-                    .arg(net.active ? "#10b981" : m_theme.textSecondary()));
-                infoCol->addWidget(nameLbl);
-                infoCol->addWidget(metaLbl);
+                    .arg(net.active ? (m_theme.darkMode ? "#10b981" : "#047857") : m_theme.textSecondary()));
+                col->addWidget(nameLbl);
+                col->addWidget(metaLbl);
 
-                auto* connBtn = new QPushButton(net.active ? "Connected" : "Connect", card);
-                connBtn->setCursor(Qt::PointingHandCursor);
-                connBtn->setEnabled(!net.active);
-                connBtn->setStyleSheet(net.active ? secBtnCss : priBtnCss);
+                auto* btn = new QPushButton(net.active ? "Connected" : "Connect", card);
+                btn->setCursor(Qt::PointingHandCursor);
+                btn->setEnabled(!net.active);
+                btn->setStyleSheet(net.active ? secCss : priCss);
                 if (!net.active) {
-                    QString sName = net.ssid;
-                    QString sSec  = net.security;
-                    connect(connBtn, &QPushButton::clicked, safeWin, [connectToWifi, sName, sSec]() {
-                        connectToWifi(sName, sSec);
+                    connect(btn, &QPushButton::clicked, safeWin, [connectWifi, s = net.ssid, sec = net.sec]() {
+                        connectWifi(s, sec);
                     });
                 }
-
-                rl->addLayout(infoCol, 1);
-                rl->addWidget(connBtn);
+                rl->addLayout(col, 1);
+                rl->addWidget(btn);
                 listLay->addWidget(card);
             }
             listLay->addStretch();
         });
-        sp->start(nmcliBin, args);
+        sp->start(nmcli, args);
     };
 
-    connect(btnRescan, &QPushButton::clicked, win, [scanFn]() {
-        if (*scanFn) (*scanFn)(true);
-    });
-    connect(btnRadio, &QPushButton::clicked, win, [win, queryRadioState, scanFn, safeStatus]() {
-        QString nmcliBin = QStandardPaths::findExecutable("nmcli");
-        if (nmcliBin.isEmpty()) return;
-        QString cur = queryRadioState();
-        QString next = (cur == "enabled") ? "off" : "on";
+    win->onThemeChanged = [styleChrome, scanFn](const OSTheme& t) {
+        styleChrome(t);
+        if (*scanFn) (*scanFn)(false);
+    };
+
+    connect(btnRescan, &QPushButton::clicked, win, [scanFn]() { if (*scanFn) (*scanFn)(true); });
+    connect(btnRadio, &QPushButton::clicked, win, [win, queryRadio, scanFn, safeStatus]() {
+        QString nmcli = QStandardPaths::findExecutable("nmcli");
+        if (nmcli.isEmpty()) return;
+        QString next = (queryRadio() == "enabled") ? "off" : "on";
         QProcess rp;
-        rp.start(nmcliBin, {"radio", "wifi", next});
+        rp.start(nmcli, {"radio", "wifi", next});
         rp.waitForFinished(1500);
-        if (safeStatus) safeStatus->setText(next == "on" ? "Wi-Fi enabled. Scanning..." : "Wi-Fi turned off.");
-        QTimer::singleShot(450, win, [scanFn, next]() {
-            if (*scanFn) (*scanFn)(next == "on");
-        });
+        if (safeStatus) safeStatus->setText(next == "on" ? "Wi-Fi on. Scanning..." : "Wi-Fi off.");
+        QTimer::singleShot(450, win, [scanFn, next]() { if (*scanFn) (*scanFn)(next == "on"); });
     });
     connect(btnDisc, &QPushButton::clicked, win, [this, safeActive, safeStatus, scanFn]() {
-        QString nmcliBin = QStandardPaths::findExecutable("nmcli");
-        if (nmcliBin.isEmpty()) return;
+        QString nmcli = QStandardPaths::findExecutable("nmcli");
+        if (nmcli.isEmpty()) return;
         QProcess p;
-        p.start(nmcliBin, {"-t", "-f", "DEVICE,TYPE,STATE", "device"});
+        p.start(nmcli, {"-t", "-f", "DEVICE,TYPE,STATE", "device"});
         if (p.waitForFinished(600)) {
             for (const QString& line : QString::fromUtf8(p.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
                 QStringList c = line.split(':');
                 if (c.size() >= 3 && c[1] == "wifi" && c[2] == "connected") {
                     QProcess dp;
-                    dp.start(nmcliBin, {"device", "disconnect", c[0]});
+                    dp.start(nmcli, {"device", "disconnect", c[0]});
                     dp.waitForFinished(1500);
                 }
             }
         }
-        QString activeNet = queryActiveNetwork();
-        if (safeActive) safeActive->setText("Active: " + activeNet);
-        if (m_netLabel) m_netLabel->setText("Network: " + activeNet);
-        if (safeStatus) safeStatus->setText("Disconnected from Wi-Fi.");
+        QString net = queryActiveNetwork();
+        if (safeActive) safeActive->setText("Active: " + net);
+        if (m_netLabel) m_netLabel->setText("Network: " + net);
+        if (safeStatus) safeStatus->setText("Disconnected.");
         if (*scanFn) (*scanFn)(false);
     });
 
@@ -376,71 +330,28 @@ void DesktopShell::openWifiManager() {
 }
 
 void DesktopShell::toggleControlPopup() {
-    if (m_ctrlAnim) { m_ctrlAnim->stop(); m_ctrlAnim->deleteLater(); m_ctrlAnim = nullptr; }
     if (m_controlPopup->graphicsEffect()) m_controlPopup->setGraphicsEffect(nullptr);
 
     if (m_controlPopupOpen) {
         m_controlPopupOpen = false;
-        int ms = m_theme.animMs(130);
-        if (ms <= 0 || !m_controlPopup->isVisible()) {
-            m_controlPopup->hide();
-            updateEmbeddedX11Masks();
-            return;
-        }
-        QPoint curPos = m_controlPopup->pos();
-        QPoint endPos(curPos.x(), curPos.y() + 20);
-        auto* posAnim = new QPropertyAnimation(m_controlPopup, "pos", this);
-        posAnim->setDuration(ms);
-        posAnim->setStartValue(curPos);
-        posAnim->setEndValue(endPos);
-        posAnim->setEasingCurve(QEasingCurve::InCubic);
-        connect(posAnim, &QPropertyAnimation::valueChanged, this, [this]() {
-            scheduleEmbeddedX11Masks(false);
+        if (!m_controlPopup->isVisible()) { updateEmbeddedX11Masks(); return; }
+        QPoint cur = m_controlPopup->pos();
+        slideWidget(m_controlPopup, cur, QPoint(cur.x(), cur.y() + 20),
+                    m_theme.animMs(130), QEasingCurve::InCubic, m_ctrlAnim, [this]() {
+            if (!m_controlPopupOpen) m_controlPopup->hide();
         });
-        connect(posAnim, &QPropertyAnimation::finished, this, [this]() {
-            if (!m_controlPopupOpen) {
-                m_controlPopup->hide();
-                updateEmbeddedX11Masks(false);
-            }
-        });
-        m_ctrlAnim = posAnim;
-        posAnim->start(QAbstractAnimation::DeleteWhenStopped);
         return;
     }
+
     closeStartMenu(true);
     refreshControlCenter();
     m_controlPopupOpen = true;
-    int tbH = currentTaskbarH();
-    QPoint targetPos(m_desktop->width() - m_controlPopup->width() - 10,
-                     m_desktop->height() - tbH - m_controlPopup->height() - 10);
-    int ms = m_theme.animMs(155);
-    if (ms <= 0) {
-        m_controlPopup->move(targetPos);
-        m_controlPopup->show();
-        m_controlPopup->raise();
-        updateEmbeddedX11Masks(false);
-        return;
-    }
-    QPoint startPos(targetPos.x(), targetPos.y() + 20);
-    m_controlPopup->move(startPos);
+    QPoint dst(m_desktop->width() - m_controlPopup->width() - 10,
+               m_desktop->height() - currentTaskbarH() - m_controlPopup->height() - 10);
     m_controlPopup->show();
     m_controlPopup->raise();
-    updateEmbeddedX11Masks(false);
-
-    auto* posAnim = new QPropertyAnimation(m_controlPopup, "pos", this);
-    posAnim->setDuration(ms);
-    posAnim->setStartValue(startPos);
-    posAnim->setEndValue(targetPos);
-    posAnim->setEasingCurve(QEasingCurve::OutQuint);
-    connect(posAnim, &QPropertyAnimation::valueChanged, this, [this]() {
-        scheduleEmbeddedX11Masks(false);
+    slideWidget(m_controlPopup, QPoint(dst.x(), dst.y() + 20), dst,
+                m_theme.animMs(150), QEasingCurve::OutQuint, m_ctrlAnim, [this]() {
+        if (m_controlPopupOpen) m_controlPopup->update();
     });
-    connect(posAnim, &QPropertyAnimation::finished, this, [this]() {
-        if (m_controlPopupOpen) {
-            m_controlPopup->update();
-            updateEmbeddedX11Masks(false);
-        }
-    });
-    m_ctrlAnim = posAnim;
-    posAnim->start(QAbstractAnimation::DeleteWhenStopped);
 }

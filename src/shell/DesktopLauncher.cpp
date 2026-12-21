@@ -10,37 +10,36 @@
 
 void DesktopShell::updateStartMenuGeometry() {
     if (!m_startMenu) return;
-    int refW = (m_desktop && m_desktop->width() > 200) ? m_desktop->width() : qMax(800, width());
-    int refH = (m_desktop && m_desktop->height() > 200) ? m_desktop->height() : qMax(500, height());
-    int maxMenuW = qMax(500, refW - 32);
-    int maxMenuH = qMax(380, refH - currentTaskbarH() - 28);
-    m_startMenu->setFixedSize(qMin(maxMenuW, m_theme.scaled(640)), qMin(maxMenuH, m_theme.scaled(490)));
+    int rw = (m_desktop && m_desktop->width() > 200) ? m_desktop->width() : qMax(800, width());
+    int rh = (m_desktop && m_desktop->height() > 200) ? m_desktop->height() : qMax(500, height());
+    m_startMenu->setFixedSize(
+        qMin(qMax(500, rw - 32), m_theme.scaled(640)),
+        qMin(qMax(380, rh - currentTaskbarH() - 28), m_theme.scaled(490)));
 }
 
 void DesktopShell::rebuildKickoffCategories() {
     if (!m_smCatLayout) return;
-    QLayoutItem* item;
-    while ((item = m_smCatLayout->takeAt(0)) != nullptr) {
-        if (item->widget()) item->widget()->deleteLater();
-        delete item;
+    QLayoutItem* it;
+    while ((it = m_smCatLayout->takeAt(0)) != nullptr) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
     }
 
-    QVector<AppSpec> all = allStartMenuApps();
     QSet<QString> populated;
-    for (const auto& a : all) {
+    for (const auto& a : allStartMenuApps()) {
         populated.insert(a.category);
         if (a.id.startsWith("tapp:") || a.id.startsWith("plugin:")) populated.insert("T OS Apps");
         if (a.id.startsWith("linux:") || a.id.startsWith("termux:")) populated.insert("Linux Apps");
     }
 
-    QStringList cats = {
+    const QStringList cats = {
         "Favorites", "All Applications", "Development", "Internet",
         "Multimedia", "System", "Utilities", "Linux Apps", "T OS Apps"
     };
 
     QColor acc(m_theme.effectiveAccent());
-    QString activeBg = QString("rgba(%1,%2,%3,45)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
-    QString activeBd = QString("rgba(%1,%2,%3,170)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
+    QString actBg = QString("rgba(%1,%2,%3,45)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
+    QString actBd = QString("rgba(%1,%2,%3,170)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
 
     for (const QString& cat : cats) {
         bool active = (!m_launcherPlacesMode && m_activeCategory == cat);
@@ -50,9 +49,7 @@ void DesktopShell::rebuildKickoffCategories() {
         btn->setStyleSheet(QString(
             "QPushButton { background: %1; border: 1px solid %2; border-radius: 7px; text-align: left; padding: 0 10px; }"
             "QPushButton:hover { background: %3; }")
-            .arg(active ? activeBg : "transparent",
-                 active ? activeBd : "transparent",
-                 active ? activeBg : m_theme.hoverOverlay()));
+            .arg(active ? actBg : "transparent", active ? actBd : "transparent", active ? actBg : m_theme.hoverOverlay()));
 
         auto* rl = new QHBoxLayout(btn);
         rl->setContentsMargins(8, 0, 8, 0);
@@ -90,12 +87,11 @@ void DesktopShell::rebuildKickoffCategories() {
 
 void DesktopShell::rebuildKickoffGrid(const QString& filter) {
     if (!m_startGridLayout) return;
-    QLayoutItem* item;
-    while ((item = m_startGridLayout->takeAt(0)) != nullptr) {
-        if (item->widget()) item->widget()->deleteLater();
-        delete item;
+    QLayoutItem* it;
+    while ((it = m_startGridLayout->takeAt(0)) != nullptr) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
     }
-
     m_filteredStartApps.clear();
 
     if (m_launcherPlacesMode) {
@@ -104,75 +100,63 @@ void DesktopShell::rebuildKickoffGrid(const QString& filter) {
     }
 
     QString q = filter.trimmed().toLower();
-    QVector<AppSpec> all = allStartMenuApps();
-
-    for (const auto& app : all) {
+    for (const auto& app : allStartMenuApps()) {
         if (!q.isEmpty()) {
-            if (!app.name.toLower().contains(q) && !app.id.toLower().contains(q) && !app.category.toLower().contains(q)) {
-                continue;
-            }
-        } else {
-            if (m_activeCategory == "Favorites") {
-                if (!m_favorites.contains(app.id)) continue;
-            } else if (m_activeCategory == "Linux Apps") {
-                if (!app.id.startsWith("linux:") && !app.id.startsWith("termux:")) continue;
-            } else if (m_activeCategory == "T OS Apps") {
-                if (!app.id.startsWith("tapp:") && !app.id.startsWith("plugin:")) continue;
-            } else if (m_activeCategory != "All Applications") {
-                if (app.category != m_activeCategory) continue;
-            }
+            if (!app.name.toLower().contains(q) && !app.id.toLower().contains(q) && !app.category.toLower().contains(q)) continue;
+        } else if (m_activeCategory == "Favorites") {
+            if (!m_favorites.contains(app.id)) continue;
+        } else if (m_activeCategory == "Linux Apps") {
+            if (!app.id.startsWith("linux:") && !app.id.startsWith("termux:")) continue;
+        } else if (m_activeCategory == "T OS Apps") {
+            if (!app.id.startsWith("tapp:") && !app.id.startsWith("plugin:")) continue;
+        } else if (m_activeCategory != "All Applications") {
+            if (app.category != m_activeCategory) continue;
         }
         m_filteredStartApps.push_back(app);
     }
 
     if (m_filteredStartApps.isEmpty()) {
-        auto* none = new QLabel("No applications in this view.", m_startGridContent);
+        auto* none = new QLabel("No applications.", m_startGridContent);
         none->setAlignment(Qt::AlignCenter);
         none->setStyleSheet(QString("color: %1; font-size: 12px; padding: 36px; background: transparent;")
-                                .arg(m_theme.textSecondary()));
+            .arg(m_theme.textSecondary()));
         m_startGridLayout->addWidget(none, 0, 0, 1, 4);
         return;
     }
 
     QColor acc(m_theme.effectiveAccent());
-    QString hoverBg = QString("rgba(%1,%2,%3,45)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
-    QString hoverBd = QString("rgba(%1,%2,%3,175)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
+    QString hvBg = QString("rgba(%1,%2,%3,45)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
+    QString hvBd = QString("rgba(%1,%2,%3,175)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
 
     const int cols = 4;
     const int tileW = m_theme.scaled(100);
     const int tileH = m_theme.scaled(98);
-    const int labelW = tileW - m_theme.scaled(10);
-    const int labelFontPx = m_theme.scaledFont(10);
-    QFont labelFont = font();
-    labelFont.setPixelSize(labelFontPx);
-    labelFont.setWeight(QFont::Medium);
-    QFontMetrics labelFm(labelFont);
+    const int lblW = tileW - m_theme.scaled(10);
+    const int fpx = m_theme.scaledFont(10);
+    QFont lf = font();
+    lf.setPixelSize(fpx);
+    lf.setWeight(QFont::Medium);
+    QFontMetrics fm(lf);
 
-    auto formatTileName = [&](const QString& raw) -> QString {
-        if (labelFm.horizontalAdvance(raw) <= labelW) return raw;
+    auto wrapName = [&](const QString& raw) -> QString {
+        if (fm.horizontalAdvance(raw) <= lblW) return raw;
         QStringList words = raw.split(' ', Qt::SkipEmptyParts);
-        if (words.size() <= 1) {
-            return labelFm.elidedText(raw, Qt::ElideRight, labelW);
-        }
-        QString line1, line2;
+        if (words.size() <= 1) return fm.elidedText(raw, Qt::ElideRight, lblW);
+        QString l1, l2;
         int idx = 0;
         while (idx < words.size()) {
-            QString cand = line1.isEmpty() ? words[idx] : (line1 + " " + words[idx]);
-            if (!line1.isEmpty() && labelFm.horizontalAdvance(cand) > labelW) break;
-            line1 = cand;
+            QString c = l1.isEmpty() ? words[idx] : (l1 + " " + words[idx]);
+            if (!l1.isEmpty() && fm.horizontalAdvance(c) > lblW) break;
+            l1 = c;
             ++idx;
         }
-        if (labelFm.horizontalAdvance(line1) > labelW) {
-            line1 = labelFm.elidedText(line1, Qt::ElideRight, labelW);
-        }
+        if (fm.horizontalAdvance(l1) > lblW) l1 = fm.elidedText(l1, Qt::ElideRight, lblW);
         if (idx < words.size()) {
-            line2 = words.mid(idx).join(' ');
-            if (labelFm.horizontalAdvance(line2) > labelW) {
-                line2 = labelFm.elidedText(line2, Qt::ElideRight, labelW);
-            }
-            return line1 + "\n" + line2;
+            l2 = words.mid(idx).join(' ');
+            if (fm.horizontalAdvance(l2) > lblW) l2 = fm.elidedText(l2, Qt::ElideRight, lblW);
+            return l1 + "\n" + l2;
         }
-        return line1;
+        return l1;
     };
 
     for (int i = 0; i < m_filteredStartApps.size(); ++i) {
@@ -183,8 +167,7 @@ void DesktopShell::rebuildKickoffGrid(const QString& filter) {
         tile->setFixedSize(tileW, tileH);
         tile->setStyleSheet(QString(
             "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 9px; }"
-            "QPushButton:hover { background: %1; border-color: %2; }")
-            .arg(hoverBg, hoverBd));
+            "QPushButton:hover { background: %1; border-color: %2; }").arg(hvBg, hvBd));
 
         auto* tl = new QVBoxLayout(tile);
         tl->setContentsMargins(5, 8, 5, 6);
@@ -195,37 +178,35 @@ void DesktopShell::rebuildKickoffGrid(const QString& filter) {
         QString bTxt = app.icon.isEmpty() ? badge.first : app.icon;
         QString bCol = app.badgeColor.isEmpty() ? badge.second : app.badgeColor;
         int icoPx = m_theme.scaled(42);
-        auto* iconBox = new QLabel(tile);
-        iconBox->setFixedSize(icoPx, icoPx);
-        iconBox->setAlignment(Qt::AlignCenter);
-        iconBox->setAttribute(Qt::WA_TransparentForMouseEvents);
-        iconBox->setStyleSheet("background: transparent; border: none;");
-        QPixmap customPm;
-        QString resolvedIco = resolveAppIconPath(app.id);
-        if (!resolvedIco.isEmpty()) {
-            QPixmap loaded(resolvedIco);
-            if (loaded.isNull()) loaded = QIcon(resolvedIco).pixmap(icoPx, icoPx);
-            if (!loaded.isNull()) {
-                customPm = loaded.scaled(icoPx, icoPx, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
+        auto* icoBox = new QLabel(tile);
+        icoBox->setFixedSize(icoPx, icoPx);
+        icoBox->setAlignment(Qt::AlignCenter);
+        icoBox->setAttribute(Qt::WA_TransparentForMouseEvents);
+        icoBox->setStyleSheet("background: transparent; border: none;");
+        QPixmap pm;
+        QString ico = resolveAppIconPath(app.id);
+        if (!ico.isEmpty()) {
+            QPixmap loaded(ico);
+            if (loaded.isNull()) loaded = QIcon(ico).pixmap(icoPx, icoPx);
+            if (!loaded.isNull()) pm = loaded.scaled(icoPx, icoPx, Qt::KeepAspectRatio, Qt::SmoothTransformation);
         }
-        iconBox->setPixmap(!customPm.isNull()
-            ? customPm
+        icoBox->setPixmap(!pm.isNull()
+            ? pm
             : OSIcons::pixmap(app.id, icoPx, m_theme.darkMode, QColor(m_theme.effectiveAccent()), bTxt, bCol));
 
-        auto* nameLbl = new QLabel(formatTileName(app.name), tile);
-        nameLbl->setFont(labelFont);
-        nameLbl->setFixedWidth(labelW);
-        nameLbl->setFixedHeight(m_theme.scaled(32));
-        nameLbl->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
-        nameLbl->setWordWrap(false);
-        nameLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
-        nameLbl->setStyleSheet(QString(
-            "color: %1; font-size: %2px; font-weight: 500; background: transparent;")
-            .arg(m_theme.textPrimary()).arg(labelFontPx));
+        auto* lbl = new QLabel(wrapName(app.name), tile);
+        lbl->setTextFormat(Qt::PlainText);
+        lbl->setFont(lf);
+        lbl->setFixedWidth(lblW);
+        lbl->setFixedHeight(m_theme.scaled(32));
+        lbl->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+        lbl->setWordWrap(false);
+        lbl->setAttribute(Qt::WA_TransparentForMouseEvents);
+        lbl->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 500; background: transparent;")
+            .arg(m_theme.textPrimary()).arg(fpx));
 
-        tl->addWidget(iconBox, 0, Qt::AlignHCenter);
-        tl->addWidget(nameLbl, 0, Qt::AlignHCenter);
+        tl->addWidget(icoBox, 0, Qt::AlignHCenter);
+        tl->addWidget(lbl, 0, Qt::AlignHCenter);
 
         connect(tile, &QPushButton::clicked, this, [this, app]() {
             closeStartMenu();
@@ -236,47 +217,32 @@ void DesktopShell::rebuildKickoffGrid(const QString& filter) {
         connect(tile, &QPushButton::customContextMenuRequested, this, [this, tile, app](const QPoint& pos) {
             QMenu menu(this);
             menu.setStyleSheet(desktopMenuStyle());
-            bool isFav = m_favorites.contains(app.id);
-            QAction* actFav = menu.addAction(isFav ? "Remove from Favorites" : "Pin to Favorites");
-            QAction* actDesk = nullptr;
-            if (app.id.startsWith("linux:")) {
-                bool pinned = m_pinnedLinuxApps.contains(app.id);
-                actDesk = menu.addAction(pinned ? "Remove from Desktop" : "Pin to Desktop");
-            } else if (app.id.startsWith("termux:")) {
-                bool pinned = m_pinnedTermuxApps.contains(app.id);
-                actDesk = menu.addAction(pinned ? "Remove from Desktop" : "Pin to Desktop");
-            } else if (app.id.startsWith("tapp:")) {
-                bool pinned = m_pinnedTApps.contains(app.id);
-                actDesk = menu.addAction(pinned ? "Remove from Desktop" : "Pin to Desktop");
-            } else if (!app.id.startsWith("plugin:")) {
-                bool hidden = m_hiddenApps.contains(app.id);
-                actDesk = menu.addAction(hidden ? "Show on Desktop" : "Hide from Desktop");
-            }
+            bool fav = m_favorites.contains(app.id);
+            QAction* aFav = menu.addAction(fav ? "Remove from Favorites" : "Pin to Favorites");
+            QAction* aDesk = nullptr;
+            if (app.id.startsWith("linux:")) aDesk = menu.addAction(m_pinnedLinuxApps.contains(app.id) ? "Remove from Desktop" : "Pin to Desktop");
+            else if (app.id.startsWith("termux:")) aDesk = menu.addAction(m_pinnedTermuxApps.contains(app.id) ? "Remove from Desktop" : "Pin to Desktop");
+            else if (app.id.startsWith("tapp:")) aDesk = menu.addAction(m_pinnedTApps.contains(app.id) ? "Remove from Desktop" : "Pin to Desktop");
+            else if (!app.id.startsWith("plugin:")) aDesk = menu.addAction(m_hiddenApps.contains(app.id) ? "Show on Desktop" : "Hide from Desktop");
+
             menu.addSeparator();
-            QAction* actMore = menu.addAction("More Settings...");
-            QAction* chosen = menu.exec(tile->mapToGlobal(pos));
-            if (chosen == actFav) {
-                if (isFav) m_favorites.remove(app.id);
-                else m_favorites.insert(app.id);
+            QAction* aMore = menu.addAction("Settings...");
+            QAction* pick = menu.exec(tile->mapToGlobal(pos));
+            if (pick == aFav) {
+                if (fav) m_favorites.remove(app.id); else m_favorites.insert(app.id);
                 scheduleSaveConfig();
                 rebuildKickoffGrid(m_startSearch ? m_startSearch->text() : "");
-            } else if (actDesk && chosen == actDesk) {
-                if (app.id.startsWith("linux:")) {
-                    if (m_pinnedLinuxApps.contains(app.id)) m_pinnedLinuxApps.remove(app.id);
-                    else m_pinnedLinuxApps.insert(app.id);
-                } else if (app.id.startsWith("termux:")) {
-                    if (m_pinnedTermuxApps.contains(app.id)) m_pinnedTermuxApps.remove(app.id);
-                    else m_pinnedTermuxApps.insert(app.id);
-                } else if (app.id.startsWith("tapp:")) {
-                    if (m_pinnedTApps.contains(app.id)) m_pinnedTApps.remove(app.id);
-                    else m_pinnedTApps.insert(app.id);
-                } else {
-                    if (m_hiddenApps.contains(app.id)) m_hiddenApps.remove(app.id);
-                    else m_hiddenApps.insert(app.id);
-                }
+            } else if (aDesk && pick == aDesk) {
+                auto toggleSet = [&](QSet<QString>& s) {
+                    if (s.contains(app.id)) s.remove(app.id); else s.insert(app.id);
+                };
+                if (app.id.startsWith("linux:")) toggleSet(m_pinnedLinuxApps);
+                else if (app.id.startsWith("termux:")) toggleSet(m_pinnedTermuxApps);
+                else if (app.id.startsWith("tapp:")) toggleSet(m_pinnedTApps);
+                else toggleSet(m_hiddenApps);
                 rebuildDesktopIcons();
                 scheduleSaveConfig();
-            } else if (chosen == actMore) {
+            } else if (pick == aMore) {
                 closeStartMenu();
                 openAppSettingsDialog(app);
             }
@@ -287,45 +253,45 @@ void DesktopShell::rebuildKickoffGrid(const QString& filter) {
 }
 
 void DesktopShell::buildPlacesGrid() {
-    QList<QPair<QString, QPair<QString, std::function<void()>>>> places = {
-        {"Home",        {"HM", [this]() { launchApp(findAppSpec("file_manager")); }}},
-        {"File System", {"/",  [this]() { launchApp(findAppSpec("file_manager"), m_theme.sandboxMode ? OSPath::sandboxRoot() : "/"); }}},
-        {"Desktop",     {"DK", [this]() { launchApp(findAppSpec("file_manager"), activeDesktopDir()); }}},
-        {"Installer",   {"PKG", [this]() { launchApp(findAppSpec("installer")); }}},
-        {"Wallpaper",   {"WP", [this]() { chooseWallpaper(); }}},
-        {"Themes & Icons", {"THM", [this]() { openAppearancePacksDialog(); }}},
-        {"Area Snip",   {"SN", [this]() { startRegionScreenshot(); }}},
-        {"Screenshot",  {"SC", [this]() { takeDesktopScreenshot(); }}},
-        {"Settings",    {"CFG", [this]() { launchApp(findAppSpec("settings")); }}}
+    struct Place { QString name; QString code; std::function<void()> fn; };
+    QList<Place> places = {
+        {"Home",           "HM",  [this]() { launchApp(findAppSpec("file_manager")); }},
+        {"File System",    "/",   [this]() { launchApp(findAppSpec("file_manager"), m_theme.sandboxMode ? OSPath::sandboxRoot() : "/"); }},
+        {"Desktop",        "DK",  [this]() { launchApp(findAppSpec("file_manager"), activeDesktopDir()); }},
+        {"Installer",      "PKG", [this]() { launchApp(findAppSpec("installer")); }},
+        {"Wallpaper",      "WP",  [this]() { chooseWallpaper(); }},
+        {"Themes & Icons", "THM", [this]() { openAppearancePacksDialog(); }},
+        {"Area Snip",      "SN",  [this]() { startRegionScreenshot(); }},
+        {"Screenshot",     "SC",  [this]() { takeDesktopScreenshot(); }},
+        {"Settings",       "CFG", [this]() { launchApp(findAppSpec("settings")); }}
     };
 
     QColor acc(m_theme.effectiveAccent());
-    QString hoverBg = QString("rgba(%1,%2,%3,45)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
-    QString hoverBd = QString("rgba(%1,%2,%3,175)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
+    QString hvBg = QString("rgba(%1,%2,%3,45)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
+    QString hvBd = QString("rgba(%1,%2,%3,175)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
 
     const int cols = 3;
     for (int i = 0; i < places.size(); ++i) {
-        const auto& item = places[i];
+        const auto& pl = places[i];
         auto* tile = new QPushButton(m_startGridContent);
         tile->setCursor(Qt::PointingHandCursor);
         tile->setFixedSize(m_theme.scaled(124), m_theme.scaled(88));
         tile->setStyleSheet(QString(
             "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 9px; }"
-            "QPushButton:hover { background: %1; border-color: %2; }")
-            .arg(hoverBg, hoverBd));
+            "QPushButton:hover { background: %1; border-color: %2; }").arg(hvBg, hvBd));
 
         auto* tl = new QVBoxLayout(tile);
         tl->setAlignment(Qt::AlignCenter);
         tl->setSpacing(6);
 
-        auto* b = new QLabel(item.second.first, tile);
+        auto* b = new QLabel(pl.code, tile);
         b->setFixedSize(m_theme.scaled(38), m_theme.scaled(32));
         b->setAlignment(Qt::AlignCenter);
         b->setAttribute(Qt::WA_TransparentForMouseEvents);
-        b->setStyleSheet(QString("background: %1; color: %2; border-radius: 8px; font-size: 11px; font-weight: 700;")
-            .arg(m_theme.surfaceElevated(), m_theme.textPrimary()));
+        b->setStyleSheet(QString("background: %1; color: %2; border: 1px solid %3; border-radius: 7px; font-size: 11px; font-weight: 700;")
+            .arg(m_theme.surfaceElevated(), m_theme.textPrimary(), m_theme.borderHex()));
 
-        auto* l = new QLabel(item.first, tile);
+        auto* l = new QLabel(pl.name, tile);
         l->setAlignment(Qt::AlignCenter);
         l->setAttribute(Qt::WA_TransparentForMouseEvents);
         l->setStyleSheet(QString("color: %1; font-size: 11px; font-weight: 500; background: transparent;").arg(m_theme.textPrimary()));
@@ -333,7 +299,7 @@ void DesktopShell::buildPlacesGrid() {
         tl->addWidget(b, 0, Qt::AlignCenter);
         tl->addWidget(l, 0, Qt::AlignCenter);
 
-        auto fn = item.second.second;
+        auto fn = pl.fn;
         connect(tile, &QPushButton::clicked, this, [this, fn]() {
             closeStartMenu();
             fn();
@@ -344,6 +310,7 @@ void DesktopShell::buildPlacesGrid() {
 
 void DesktopShell::updateLauncherFooterTabs() {
     auto styleTab = [&](QPushButton* btn, bool active) {
+        if (!btn) return;
         btn->setStyleSheet(QString(
             "QPushButton { background: transparent; color: %1; border: none; border-top: 2px solid %2; "
             "padding: 6px 12px; font-size: %3px; font-weight: %4; }"
@@ -354,8 +321,8 @@ void DesktopShell::updateLauncherFooterTabs() {
             .arg(active ? "600" : "500")
             .arg(m_theme.textPrimary()));
     };
-    if (m_smTabApps) styleTab(m_smTabApps, !m_launcherPlacesMode);
-    if (m_smTabPlaces) styleTab(m_smTabPlaces, m_launcherPlacesMode);
+    styleTab(m_smTabApps, !m_launcherPlacesMode);
+    styleTab(m_smTabPlaces, m_launcherPlacesMode);
 }
 
 void DesktopShell::refreshAccountBadge() {
@@ -385,29 +352,22 @@ void DesktopShell::switchAccountTo(const QString& username) {
     int idx = m_accounts.indexOf(username);
     if (idx < 0) return;
     const OSAccount& target = m_accounts.accounts[idx];
-    if (target.hasPassword()) {
-        showLoginScreen(target.username);
-        return;
-    }
+    if (target.hasPassword()) { showLoginScreen(target.username); return; }
     m_accounts.activeUsername = target.username;
     m_accounts.save();
     refreshAccountBadge();
-    showCaptureToast(QPixmap(), "Switched Account", "Signed in as " + target.displayName);
+    showCaptureToast(QPixmap(), "Switched Account", target.displayName);
 }
 
 void DesktopShell::closeUserSwitchMenu() {
     m_userSwitchOpen = false;
     if (m_userSwitchPopup) m_userSwitchPopup->hide();
-    if (m_smUserCaret) m_smUserCaret->setText("▾");
+    if (m_smUserCaret) m_smUserCaret->setText("v");
 }
 
 void DesktopShell::openAccountSwitcherMenu() {
     if (!m_startMenu || !m_smUserBtn) return;
-
-    if (m_userSwitchOpen) {
-        closeUserSwitchMenu();
-        return;
-    }
+    if (m_userSwitchOpen) { closeUserSwitchMenu(); return; }
 
     if (!m_userSwitchPopup) {
         m_userSwitchPopup = new QFrame(m_startMenu);
@@ -417,25 +377,24 @@ void DesktopShell::openAccountSwitcherMenu() {
         m_userSwitchLayout->setSpacing(4);
     }
 
-    QLayoutItem* item;
-    while ((item = m_userSwitchLayout->takeAt(0)) != nullptr) {
-        if (item->widget()) item->widget()->deleteLater();
-        delete item;
+    QLayoutItem* it;
+    while ((it = m_userSwitchLayout->takeAt(0)) != nullptr) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
     }
 
     m_userSwitchPopup->setStyleSheet(QString(
         "QFrame#UserSwitchPopup { background: %1; border: 1px solid %2; border-radius: 9px; }")
         .arg(m_theme.darkMode ? "#1c1e26" : "#ffffff", m_theme.borderHex()));
 
-    QString rowBtnCss = QString(
+    QString rowCss = QString(
         "QPushButton { background: transparent; color: %1; border: 1px solid transparent; border-radius: 6px; "
         "padding: 6px 10px; text-align: left; font-size: 12px; font-weight: 500; }"
         "QPushButton:hover { background: %2; border-color: %3; }")
         .arg(m_theme.textPrimary(), m_theme.hoverOverlay(), m_theme.effectiveAccent());
 
     OSAccount cur = m_accounts.activeAccount();
-
-    auto* curBtn = new QPushButton(QString("%1 (@%2)  ·  Active").arg(cur.displayName, cur.username), m_userSwitchPopup);
+    auto* curBtn = new QPushButton(QString("%1 (@%2)").arg(cur.displayName, cur.username), m_userSwitchPopup);
     curBtn->setCursor(Qt::PointingHandCursor);
     curBtn->setStyleSheet(QString(
         "QPushButton { background: %1; color: %2; border: none; border-radius: 6px; "
@@ -446,16 +405,14 @@ void DesktopShell::openAccountSwitcherMenu() {
 
     for (const OSAccount& acc : m_accounts.accounts) {
         if (acc.username.compare(cur.username, Qt::CaseInsensitive) == 0) continue;
-        QString label = acc.displayName + " (@" + acc.username + ")"
-                      + (acc.hasPassword() ? "  [Locked]" : "");
+        QString label = acc.displayName + " (@" + acc.username + ")" + (acc.hasPassword() ? " [Locked]" : "");
         auto* b = new QPushButton(label, m_userSwitchPopup);
         b->setCursor(Qt::PointingHandCursor);
-        b->setStyleSheet(rowBtnCss);
-        QString targetU = acc.username;
-        connect(b, &QPushButton::clicked, this, [this, targetU]() {
+        b->setStyleSheet(rowCss);
+        connect(b, &QPushButton::clicked, this, [this, u = acc.username]() {
             closeUserSwitchMenu();
             closeStartMenu();
-            switchAccountTo(targetU);
+            switchAccountTo(u);
         });
         m_userSwitchLayout->addWidget(b);
     }
@@ -465,11 +422,11 @@ void DesktopShell::openAccountSwitcherMenu() {
     sep->setStyleSheet(QString("background: %1;").arg(m_theme.borderHex()));
     m_userSwitchLayout->addWidget(sep);
 
-    auto* btnLock = new QPushButton("Lock Screen", m_userSwitchPopup);
-    auto* btnOut  = new QPushButton("Sign Out", m_userSwitchPopup);
+    auto* btnLock = new QPushButton("Lock", m_userSwitchPopup);
+    auto* btnOut = new QPushButton("Sign Out", m_userSwitchPopup);
     for (auto* b : {btnLock, btnOut}) {
         b->setCursor(Qt::PointingHandCursor);
-        b->setStyleSheet(rowBtnCss);
+        b->setStyleSheet(rowCss);
         m_userSwitchLayout->addWidget(b);
     }
     connect(btnLock, &QPushButton::clicked, this, [this]() {
@@ -478,24 +435,20 @@ void DesktopShell::openAccountSwitcherMenu() {
     });
     connect(btnOut, &QPushButton::clicked, this, [this]() {
         closeUserSwitchMenu();
-        if (isStandaloneOS()) {
-            saveConfigNow();
-            qApp->quit();
-            return;
-        }
+        if (isStandaloneOS()) { saveConfigNow(); qApp->quit(); return; }
         showLoginScreen();
     });
 
     m_userSwitchPopup->setMinimumWidth(m_theme.scaled(220));
     m_userSwitchPopup->adjustSize();
 
-    QPoint posInMenu = m_smUserBtn->mapTo(m_startMenu, QPoint(0, m_smUserBtn->height() + 4));
+    QPoint pos = m_smUserBtn->mapTo(m_startMenu, QPoint(0, m_smUserBtn->height() + 4));
     int maxX = qMax(8, m_startMenu->width() - m_userSwitchPopup->width() - 8);
     int maxY = qMax(8, m_startMenu->height() - m_userSwitchPopup->height() - 8);
-    m_userSwitchPopup->move(qBound(8, posInMenu.x(), maxX), qBound(8, posInMenu.y(), maxY));
+    m_userSwitchPopup->move(qBound(8, pos.x(), maxX), qBound(8, pos.y(), maxY));
 
     m_userSwitchOpen = true;
-    if (m_smUserCaret) m_smUserCaret->setText("▴");
+    if (m_smUserCaret) m_smUserCaret->setText("^");
     m_userSwitchPopup->show();
     m_userSwitchPopup->raise();
 }
@@ -508,54 +461,24 @@ void DesktopShell::toggleStartMenu() {
         m_controlPopup->hide();
     }
     m_startMenuOpen = true;
-    bool wasMidClose = (m_menuAnim != nullptr && m_startMenu->isVisible());
-    if (m_menuAnim) { m_menuAnim->stop(); m_menuAnim->deleteLater(); m_menuAnim = nullptr; }
+    bool midClose = (m_menuAnim != nullptr && m_startMenu->isVisible());
 
     updateStartMenuGeometry();
     m_startSearch->clear();
     rebuildKickoffCategories();
     rebuildKickoffGrid("");
-
     if (m_startMenu->graphicsEffect()) m_startMenu->setGraphicsEffect(nullptr);
-    int tbH = currentTaskbarH();
-    QPoint targetPos(12, m_desktop->height() - tbH - m_startMenu->height() - 10);
-    int ms = m_theme.animMs(170);
 
-    if (ms <= 0) {
-        m_startMenu->move(targetPos);
-        m_startMenu->show();
-        m_startMenu->raise();
-        m_startMenu->update();
-        updateEmbeddedX11Masks(false);
-        reclaimX11Focus(this);
-        m_startSearch->setFocus();
-        return;
-    }
-
-    QPoint startPos = wasMidClose ? m_startMenu->pos() : QPoint(12, targetPos.y() + 24);
-    m_startMenu->move(startPos);
+    QPoint dst(12, m_desktop->height() - currentTaskbarH() - m_startMenu->height() - 10);
+    QPoint src = midClose ? m_startMenu->pos() : QPoint(12, dst.y() + 24);
     m_startMenu->show();
     m_startMenu->raise();
-    updateEmbeddedX11Masks(false);
     reclaimX11Focus(this);
     m_startSearch->setFocus();
 
-    auto* posAnim = new QPropertyAnimation(m_startMenu, "pos", this);
-    posAnim->setDuration(ms);
-    posAnim->setStartValue(startPos);
-    posAnim->setEndValue(targetPos);
-    posAnim->setEasingCurve(QEasingCurve::OutQuint);
-    connect(posAnim, &QPropertyAnimation::valueChanged, this, [this]() {
-        scheduleEmbeddedX11Masks(false);
+    slideWidget(m_startMenu, src, dst, m_theme.animMs(165), QEasingCurve::OutQuint, m_menuAnim, [this]() {
+        if (m_startMenuOpen) m_startMenu->update();
     });
-    connect(posAnim, &QPropertyAnimation::finished, this, [this]() {
-        if (m_startMenuOpen) {
-            m_startMenu->update();
-            updateEmbeddedX11Masks(false);
-        }
-    });
-    m_menuAnim = posAnim;
-    posAnim->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
 void DesktopShell::closeStartMenu(bool immediate) {
@@ -568,33 +491,19 @@ void DesktopShell::closeStartMenu(bool immediate) {
         return;
     }
     m_startMenuOpen = false;
-    if (m_menuAnim) { m_menuAnim->stop(); m_menuAnim->deleteLater(); m_menuAnim = nullptr; }
     if (m_startMenu->graphicsEffect()) m_startMenu->setGraphicsEffect(nullptr);
     closeUserSwitchMenu();
 
-    int ms = immediate ? 0 : m_theme.animMs(135);
-    if (ms <= 0 || !m_startMenu->isVisible()) {
+    int ms = immediate ? 0 : m_theme.animMs(130);
+    if (!m_startMenu->isVisible() || ms <= 0) {
+        if (m_menuAnim) { m_menuAnim->stop(); m_menuAnim->deleteLater(); m_menuAnim = nullptr; }
         m_startMenu->hide();
         updateEmbeddedX11Masks();
         return;
     }
 
-    QPoint startPos = m_startMenu->pos();
-    QPoint endPos(startPos.x(), startPos.y() + 24);
-    auto* posAnim = new QPropertyAnimation(m_startMenu, "pos", this);
-    posAnim->setDuration(ms);
-    posAnim->setStartValue(startPos);
-    posAnim->setEndValue(endPos);
-    posAnim->setEasingCurve(QEasingCurve::InCubic);
-    connect(posAnim, &QPropertyAnimation::valueChanged, this, [this]() {
-        scheduleEmbeddedX11Masks(false);
+    QPoint src = m_startMenu->pos();
+    slideWidget(m_startMenu, src, QPoint(src.x(), src.y() + 24), ms, QEasingCurve::InCubic, m_menuAnim, [this]() {
+        if (!m_startMenuOpen) m_startMenu->hide();
     });
-    connect(posAnim, &QPropertyAnimation::finished, this, [this]() {
-        if (!m_startMenuOpen) {
-            m_startMenu->hide();
-            updateEmbeddedX11Masks(false);
-        }
-    });
-    m_menuAnim = posAnim;
-    posAnim->start(QAbstractAnimation::DeleteWhenStopped);
 }

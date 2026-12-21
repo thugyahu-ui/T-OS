@@ -1,44 +1,47 @@
 #pragma once
 
 #include <QApplication>
+#include <QBoxLayout>
 #include <QClipboard>
-#include <QComboBox>
 #include <QColor>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QPixmapCache>
 #include <QDateTime>
+#include <QDialog>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
-#include <QGuiApplication>
-#include <QMainWindow>
-#include <QPointer>
-#include <QScreen>
-#include <QDialog>
 #include <QFrame>
-#include <QBoxLayout>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QIcon>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
-#include <QToolButton>
+#include <QLinearGradient>
+#include <QMainWindow>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPalette>
 #include <QPainterPath>
+#include <QPalette>
 #include <QPixmap>
+#include <QPixmapCache>
+#include <QPointer>
 #include <QPolygonF>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QString>
 #include <QSysInfo>
 #include <QTimeZone>
 #include <QTimer>
+#include <QToolButton>
 #include <QUrl>
 #include <QVariantAnimation>
 #include <QWidget>
@@ -47,7 +50,7 @@
 
 struct OSTheme {
     bool darkMode = true;
-    bool glassEnabled = true;
+    bool glassEnabled = false;
     double desktopScale = 1.0;
     int iconSize = 96;
     QString accentHex = "#3b82f6";
@@ -91,9 +94,9 @@ struct OSTheme {
 
     int animMs(int baseMs) const {
         if (animSpeed <= 0.01) return 0;
-        double hzFactor = (targetHz == 0 || targetHz >= 120) ? 0.78
-                        : (targetHz >= 90 ? 0.88 : 1.0);
-        return qMax(30, qRound(baseMs * animSpeed * hzFactor));
+        double f = (targetHz == 0 || targetHz >= 120) ? 0.78
+                 : (targetHz >= 90 ? 0.88 : 1.0);
+        return qMax(30, qRound(baseMs * animSpeed * f));
     }
 
     int frameIntervalMs() const {
@@ -114,18 +117,19 @@ struct OSTheme {
 
     QString formattedClock() const {
         QDateTime dt = currentOSDateTime();
-        QString timeFmt = use24HourClock
+        QString tf = use24HourClock
             ? (showSeconds ? "HH:mm:ss" : "HH:mm")
             : (showSeconds ? "hh:mm:ss AP" : "hh:mm AP");
-        QString dFmt = dateFormat.isEmpty() ? "dd MMM yyyy" : dateFormat;
-        return dt.toString(timeFmt) + "\n" + dt.toString(dFmt);
+        QString df = dateFormat.isEmpty() ? "dd MMM yyyy" : dateFormat;
+        return dt.toString(tf) + "\n" + dt.toString(df);
     }
 
     QString effectiveAccent() const {
-        if (darkMode && accentHex.toLower() == "#18181b") {
-            return "#f4f4f5";
-        }
-        return accentHex;
+        QColor c(accentHex);
+        if (!c.isValid()) return "#3b82f6";
+        if (darkMode && c.lightness() < 36) return "#f4f4f5";
+        if (!darkMode && c.lightness() > 215) return "#18181b";
+        return c.name();
     }
 
     QString accentButtonText() const {
@@ -149,24 +153,18 @@ struct OSTheme {
     }
 
     QString surfaceCard() const {
-        if (darkMode) {
-            return glassEnabled ? "rgba(28, 28, 33, 185)" : "#18181c";
-        }
-        return glassEnabled ? "rgba(255, 255, 255, 195)" : "#f8fafc";
+        if (darkMode) return glassEnabled ? "rgba(28, 28, 34, 192)" : "#18181d";
+        return glassEnabled ? "rgba(255, 255, 255, 205)" : "#f4f4f6";
     }
 
     QString surfaceElevated() const {
-        if (darkMode) {
-            return glassEnabled ? "rgba(38, 38, 45, 215)" : "#232329";
-        }
-        return glassEnabled ? "rgba(255, 255, 255, 230)" : "#ffffff";
+        if (darkMode) return glassEnabled ? "rgba(38, 38, 46, 220)" : "#23232a";
+        return glassEnabled ? "rgba(255, 255, 255, 236)" : "#ffffff";
     }
 
     QString borderHex() const {
-        if (darkMode) {
-            return glassEnabled ? "rgba(255, 255, 255, 26)" : "#2a2a32";
-        }
-        return glassEnabled ? "rgba(24, 24, 27, 24)" : "#e4e4e7";
+        if (darkMode) return glassEnabled ? "rgba(255, 255, 255, 28)" : "#2e2e38";
+        return glassEnabled ? "rgba(24, 24, 27, 26)" : "#d4d4dc";
     }
 
     QString hoverOverlay() const {
@@ -174,10 +172,147 @@ struct OSTheme {
     }
 
     QColor taskbarTintColor() const {
-        int alpha = qBound(30, qRound((taskbarOpacity / 100.0) * 255.0), 255);
-        return darkMode ? QColor(14, 14, 18, alpha) : QColor(250, 250, 252, alpha);
+        int a = qBound(45, qRound((taskbarOpacity / 100.0) * 255.0), 255);
+        return darkMode ? QColor(16, 17, 22, a) : QColor(248, 248, 250, a);
     }
 };
+
+namespace OSStyle {
+
+inline QString btn(const OSTheme& t, bool primary = false, int pv = 6, int ph = 12, int fpx = 11) {
+    if (primary) {
+        return QString(
+            "QPushButton { background: %1; color: %2; border: none; border-radius: 6px; "
+            "padding: %3px %4px; font-size: %5px; font-weight: 600; }"
+            "QPushButton:hover { background: %6; }"
+            "QPushButton:disabled { opacity: 0.45; }")
+            .arg(t.effectiveAccent(), t.accentButtonText())
+            .arg(pv).arg(ph).arg(fpx)
+            .arg(t.accentHoverHex());
+    }
+    return QString(
+        "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; "
+        "padding: %4px %5px; font-size: %6px; font-weight: 500; }"
+        "QPushButton:hover { border-color: %7; background: %8; }"
+        "QPushButton:disabled { opacity: 0.45; }")
+        .arg(t.surfaceElevated(), t.textPrimary(), t.borderHex())
+        .arg(pv).arg(ph).arg(fpx)
+        .arg(t.effectiveAccent(), t.hoverOverlay());
+}
+
+inline QString flatBtn(const OSTheme& t, int pv = 5, int ph = 10, int fpx = 11) {
+    return QString(
+        "QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; "
+        "padding: %2px %3px; font-size: %4px; font-weight: 500; }"
+        "QPushButton:hover { background: %5; color: %6; }")
+        .arg(t.textSecondary()).arg(pv).arg(ph).arg(fpx)
+        .arg(t.hoverOverlay(), t.textPrimary());
+}
+
+inline QString input(const OSTheme& t, int fpx = 11) {
+    return QString(
+        "QLineEdit, QSpinBox { background: %1; color: %2; border: 1px solid %3; "
+        "border-radius: 6px; padding: 5px 9px; font-size: %4px; }"
+        "QLineEdit:focus, QSpinBox:focus { border-color: %5; }")
+        .arg(t.surfaceElevated(), t.textPrimary(), t.borderHex())
+        .arg(fpx).arg(t.effectiveAccent());
+}
+
+inline QString combo(const OSTheme& t, int fpx = 11) {
+    return QString(
+        "QComboBox, QLineEdit { background: %1; color: %2; border: 1px solid %3; "
+        "border-radius: 6px; padding: 5px 9px; font-size: %4px; }"
+        "QComboBox QAbstractItemView { background: %5; color: %2; border: 1px solid %3; "
+        "selection-background-color: %6; selection-color: %7; }")
+        .arg(t.surfaceElevated(), t.textPrimary(), t.borderHex())
+        .arg(fpx)
+        .arg(t.darkMode ? "#18181d" : "#ffffff", t.effectiveAccent(), t.accentButtonText());
+}
+
+inline QString scroll(const OSTheme& t) {
+    return QString(
+        "QScrollArea { background: transparent; border: none; }"
+        "QScrollBar:vertical { width: 5px; background: transparent; }"
+        "QScrollBar::handle:vertical { background: %1; border-radius: 2px; min-height: 24px; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }")
+        .arg(t.borderHex());
+}
+
+inline QString menu(const OSTheme& t) {
+    return QString(
+        "QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 4px; }"
+        "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
+        "QMenu::item:selected { background: %4; color: %5; }"
+        "QMenu::item:disabled { color: %6; }"
+        "QMenu::separator { height: 1px; background: %3; margin: 4px 6px; }")
+        .arg(t.darkMode ? "#18181d" : "#ffffff", t.textPrimary(), t.borderHex(),
+             t.effectiveAccent(), t.accentButtonText(), t.textSecondary());
+}
+
+inline QString card(const OSTheme& t, const QString& borderOverride = "") {
+    return QString("QFrame { background: %1; border: 1px solid %2; border-radius: 8px; }")
+        .arg(t.surfaceElevated(), borderOverride.isEmpty() ? t.borderHex() : borderOverride);
+}
+
+}
+
+inline QString sanitizeSingleLine(QString s, int maxLen = 64) {
+    s.replace("\r\n", " ");
+    s.replace('\r', ' ');
+    s.replace('\n', ' ');
+    s.replace(QChar::ObjectReplacementCharacter, ' ');
+    QString out;
+    out.reserve(qMin(s.size(), maxLen + 4));
+    for (QChar ch : s) {
+        if (ch.unicode() < 0x20) continue;
+        out += ch;
+        if (out.size() >= maxLen) break;
+    }
+    out = out.trimmed();
+    if (s.trimmed().size() > maxLen && out.size() > 3) {
+        out = out.left(maxLen - 3).trimmed() + "...";
+    }
+    return out;
+}
+
+inline QString clampDialogText(QString text, int maxChars = 360, int maxLines = 8, int maxRun = 48) {
+    text.replace("\r\n", "\n");
+    text.replace('\r', '\n');
+    text.replace(QChar::ObjectReplacementCharacter, ' ');
+
+    QString out;
+    out.reserve(qMin(text.size(), maxChars + 8));
+    int lines = 1;
+    int run = 0;
+
+    for (int i = 0; i < text.size(); ++i) {
+        QChar ch = text[i];
+        if (ch == '\n') {
+            if (++lines > maxLines) {
+                out += "...";
+                return out;
+            }
+            out += ch;
+            run = 0;
+            continue;
+        }
+        if (ch.unicode() < 0x20 && ch != '\t') continue;
+
+        out += ch;
+        if (ch.isSpace()) {
+            run = 0;
+        } else if (++run >= maxRun && i + 1 < text.size() && !text[i + 1].isSpace()) {
+            out += QChar(0x200B);
+            run = 0;
+        }
+
+        if (out.size() >= maxChars && i + 1 < text.size()) {
+            out += "...";
+            return out;
+        }
+    }
+    return out;
+}
 
 inline QString loadCustomFontFile(const QString& filePath) {
     if (filePath.isEmpty() || !QFileInfo::exists(filePath)) return {};
@@ -206,9 +341,8 @@ inline QPair<QString, QString> appBadgeStyle(const QString& appId) {
 namespace OSIcons {
 
 inline QString normalizeKind(const QString& appId) {
-    if (appId.startsWith("tapp:")) return "tapp";
+    if (appId.startsWith("tapp:") || appId == "script") return "tapp";
     if (appId.startsWith("plugin:")) return "plugin";
-    if (appId == "script") return "tapp";
     return appId;
 }
 
@@ -218,26 +352,25 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
     QString bdg = badge.toUpper();
 
     if (kind == "file_manager" || kind == "file_folder") {
-        QPainterPath folder;
-        folder.moveTo(-26, -16);
-        folder.quadTo(-26, -22, -20, -22);
-        folder.lineTo(-6, -22);
-        folder.lineTo(0, -15);
-        folder.lineTo(20, -15);
-        folder.quadTo(26, -15, 26, -9);
-        folder.lineTo(26, 17);
-        folder.quadTo(26, 23, 20, 23);
-        folder.lineTo(-20, 23);
-        folder.quadTo(-26, 23, -26, 17);
-        folder.closeSubpath();
+        QPainterPath fp;
+        fp.moveTo(-26, -16);
+        fp.quadTo(-26, -22, -20, -22);
+        fp.lineTo(-6, -22);
+        fp.lineTo(0, -15);
+        fp.lineTo(20, -15);
+        fp.quadTo(26, -15, 26, -9);
+        fp.lineTo(26, 17);
+        fp.quadTo(26, 23, 20, 23);
+        fp.lineTo(-20, 23);
+        fp.quadTo(-26, 23, -26, 17);
+        fp.closeSubpath();
 
-        QLinearGradient grad(0, -22, 0, 23);
-        grad.setColorAt(0.0, QColor(darkMode ? "#473725" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#783f0f" : "#fef3c7"));
-        p.setBrush(grad);
+        QLinearGradient g(0, -22, 0, 23);
+        g.setColorAt(0.0, QColor(darkMode ? "#473725" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#783f0f" : "#fef3c7"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor("#fbbf24"), 1.8));
-        p.drawPath(folder);
-
+        p.drawPath(fp);
         p.setPen(QPen(QColor(251, 191, 36, 175), 1.4));
         p.drawLine(QPointF(-23, -4), QPointF(23, -4));
     } else if (kind == "terminal") {
@@ -246,10 +379,10 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
         hex.lineTo(26, 13); hex.lineTo(16, 23); hex.lineTo(-16, 23);
         hex.lineTo(-26, 13); hex.lineTo(-26, -13); hex.closeSubpath();
 
-        QLinearGradient grad(-26, -23, 26, 23);
-        grad.setColorAt(0.0, QColor(darkMode ? "#323542" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#1d1f28" : "#f4f4f5"));
-        p.setBrush(grad);
+        QLinearGradient g(-26, -23, 26, 23);
+        g.setColorAt(0.0, QColor(darkMode ? "#323542" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#1d1f28" : "#f4f4f5"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor(darkMode ? "#94a3b8" : "#3f3f46"), 1.8));
         p.drawPath(hex);
 
@@ -261,10 +394,10 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
     } else if (kind == "code_editor") {
         QPainterPath card;
         card.addRoundedRect(QRectF(-25, -22, 50, 44), 10, 10);
-        QLinearGradient grad(-25, -22, 25, 22);
-        grad.setColorAt(0.0, QColor(darkMode ? "#312e59" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#4338ca" : "#e0e7ff"));
-        p.setBrush(grad);
+        QLinearGradient g(-25, -22, 25, 22);
+        g.setColorAt(0.0, QColor(darkMode ? "#312e59" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#4338ca" : "#e0e7ff"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor("#818cf8"), 1.8));
         p.drawPath(card);
 
@@ -282,18 +415,18 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
         prism.quadTo(-26, 0, -22, -7); prism.quadTo(-6, -25, 0, -25);
         prism.closeSubpath();
 
-        QLinearGradient grad(-22, -22, 22, 22);
-        grad.setColorAt(0.0, QColor(darkMode ? "#402659" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#6b21a8" : "#f3e8ff"));
-        p.setBrush(grad);
+        QLinearGradient g(-22, -22, 22, 22);
+        g.setColorAt(0.0, QColor(darkMode ? "#402659" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#6b21a8" : "#f3e8ff"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor("#c084fc"), 1.8));
         p.drawPath(prism);
 
-        QPolygonF playTri;
-        playTri << QPointF(-5, -8) << QPointF(9, 0) << QPointF(-5, 8);
+        QPolygonF tri;
+        tri << QPointF(-5, -8) << QPointF(9, 0) << QPointF(-5, 8);
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(darkMode ? "#f3e8ff" : "#9333ea"));
-        p.drawPolygon(playTri);
+        p.drawPolygon(tri);
     } else if (kind == "cleaner") {
         QPainterPath drop;
         drop.moveTo(0, -25);
@@ -302,10 +435,10 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
         drop.cubicTo(-24, 2, -16, -10, 0, -25);
         drop.closeSubpath();
 
-        QLinearGradient grad(0, -25, 0, 24);
-        grad.setColorAt(0.0, QColor(darkMode ? "#223c36" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#047857" : "#d1fae5"));
-        p.setBrush(grad);
+        QLinearGradient g(0, -25, 0, 24);
+        g.setColorAt(0.0, QColor(darkMode ? "#223c36" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#047857" : "#d1fae5"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor("#34d399"), 1.8));
         p.drawPath(drop);
 
@@ -319,10 +452,10 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
     } else if (kind == "task_manager") {
         QPainterPath card;
         card.addRoundedRect(QRectF(-25, -21, 50, 42), 10, 10);
-        QLinearGradient grad(-25, -21, 25, 21);
-        grad.setColorAt(0.0, QColor(darkMode ? "#263834" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#0d5c46" : "#d1fae5"));
-        p.setBrush(grad);
+        QLinearGradient g(-25, -21, 25, 21);
+        g.setColorAt(0.0, QColor(darkMode ? "#263834" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#0d5c46" : "#d1fae5"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor("#34d399"), 1.8));
         p.drawPath(card);
 
@@ -337,19 +470,17 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
         const int teeth = 8;
         const int steps = teeth * 8;
         for (int i = 0; i <= steps; ++i) {
-            qreal angle = (2.0 * M_PI * i) / steps;
-            qreal wave = qCos(teeth * angle);
-            qreal r = 21.5 + 3.5 * qBound(-1.0, wave * 1.4, 1.0);
-            QPointF pt(r * qCos(angle), r * qSin(angle));
-            if (i == 0) gear.moveTo(pt);
-            else gear.lineTo(pt);
+            qreal a = (2.0 * M_PI * i) / steps;
+            qreal r = 21.5 + 3.5 * qBound(-1.0, qCos(teeth * a) * 1.4, 1.0);
+            QPointF pt(r * qCos(a), r * qSin(a));
+            if (i == 0) gear.moveTo(pt); else gear.lineTo(pt);
         }
         gear.closeSubpath();
 
-        QLinearGradient grad(0, -25, 0, 25);
-        grad.setColorAt(0.0, QColor(darkMode ? "#2c3d52" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#0369a1" : "#e0f2fe"));
-        p.setBrush(grad);
+        QLinearGradient g(0, -25, 0, 25);
+        g.setColorAt(0.0, QColor(darkMode ? "#2c3d52" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#0369a1" : "#e0f2fe"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor("#38bdf8"), 1.8));
         p.drawPath(gear);
 
@@ -362,10 +493,10 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
     } else if (kind == "installer") {
         QPainterPath card;
         card.addRoundedRect(QRectF(-24, -22, 48, 44), 10, 10);
-        QLinearGradient grad(-24, -22, 24, 22);
-        grad.setColorAt(0.0, QColor(darkMode ? "#2b3548" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#0e4f73" : "#e0f2fe"));
-        p.setBrush(grad);
+        QLinearGradient g(-24, -22, 24, 22);
+        g.setColorAt(0.0, QColor(darkMode ? "#2b3548" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#0e4f73" : "#e0f2fe"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor("#38bdf8"), 1.8));
         p.drawPath(card);
 
@@ -377,17 +508,16 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
     } else if (kind == "screen_recorder") {
         QPainterPath card;
         card.addRoundedRect(QRectF(-24, -20, 48, 40), 10, 10);
-        QLinearGradient grad(-24, -20, 24, 20);
-        grad.setColorAt(0.0, QColor(darkMode ? "#3b2328" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#7f1d1d" : "#fee2e2"));
-        p.setBrush(grad);
+        QLinearGradient g(-24, -20, 24, 20);
+        g.setColorAt(0.0, QColor(darkMode ? "#3b2328" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#7f1d1d" : "#fee2e2"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor("#ef4444"), 1.8));
         p.drawPath(card);
 
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(QColor(darkMode ? "#fca5a5" : "#dc2626"), 1.8));
         p.drawEllipse(QPointF(0, 0), 11, 11);
-
         p.setPen(Qt::NoPen);
         p.setBrush(QColor("#ef4444"));
         p.drawEllipse(QPointF(0, 0), 6.2, 6.2);
@@ -397,20 +527,19 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
 
         QPainterPath card;
         card.addRoundedRect(QRectF(-24, -22, 48, 44), 11, 11);
-        QLinearGradient grad(-24, -22, 24, 22);
-        grad.setColorAt(0.0, QColor(darkMode ? "#30323e" : "#ffffff"));
-        grad.setColorAt(1.0, baseCol.darker(darkMode ? 145 : 105));
-        p.setBrush(grad);
+        QLinearGradient g(-24, -22, 24, 22);
+        g.setColorAt(0.0, QColor(darkMode ? "#30323e" : "#ffffff"));
+        g.setColorAt(1.0, baseCol.darker(darkMode ? 145 : 105));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : baseCol.lighter(darkMode ? 120 : 100), 1.8));
         p.drawPath(card);
 
-        QString code = bdg.isEmpty() ? "APP" : bdg.left(4);
         QFont bf = p.font();
         bf.setPointSize(10);
         bf.setBold(true);
         p.setFont(bf);
         p.setPen(QColor("#ffffff"));
-        p.drawText(QRectF(-22, -12, 44, 24), Qt::AlignCenter, code);
+        p.drawText(QRectF(-22, -12, 44, 24), Qt::AlignCenter, bdg.isEmpty() ? "APP" : bdg.left(4));
 
         p.setPen(Qt::NoPen);
         p.setBrush(baseCol.lighter(125));
@@ -431,10 +560,10 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
         else if (bdg == "JS" || bdg == "TS" || bdg == "JSON" || bdg == "HTML") badgeCol = QColor("#f59e0b");
         else if (bdg == "PNG" || bdg == "JPG" || bdg == "MP4" || bdg == "MKV") badgeCol = QColor("#ec4899");
 
-        QLinearGradient grad(0, -23, 0, 24);
-        grad.setColorAt(0.0, QColor(darkMode ? "#353744" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#22242e" : "#f4f4f5"));
-        p.setBrush(grad);
+        QLinearGradient g(0, -23, 0, 24);
+        g.setColorAt(0.0, QColor(darkMode ? "#353744" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#22242e" : "#f4f4f5"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : badgeCol.lighter(darkMode ? 115 : 100), 1.6));
         p.drawPath(page);
 
@@ -448,34 +577,31 @@ inline void draw(QPainter& p, const QString& rawKind, bool darkMode, const QColo
         p.drawLine(QPointF(-12, -10), QPointF(2, -10));
         p.drawLine(QPointF(-12, -3), QPointF(10, -3));
 
-        QString extTxt = bdg.isEmpty() ? "FILE" : bdg.left(4);
-        QRectF pillRect(-16, 4, 32, 14);
+        QRectF pill(-16, 4, 32, 14);
         p.setPen(Qt::NoPen);
         p.setBrush(badgeCol);
-        p.drawRoundedRect(pillRect, 4, 4);
+        p.drawRoundedRect(pill, 4, 4);
 
         QFont bf = p.font();
         bf.setPointSize(7);
         bf.setBold(true);
         p.setFont(bf);
         p.setPen(QColor("#ffffff"));
-        p.drawText(pillRect, Qt::AlignCenter, extTxt);
+        p.drawText(pill, Qt::AlignCenter, bdg.isEmpty() ? "FILE" : bdg.left(4));
     } else {
-        QLinearGradient grad(-20, -20, 20, 20);
-        grad.setColorAt(0.0, QColor(darkMode ? "#2a3b63" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(darkMode ? "#1d4ed8" : "#dbeafe"));
-        p.setBrush(grad);
+        QLinearGradient g(-20, -20, 20, 20);
+        g.setColorAt(0.0, QColor(darkMode ? "#2a3b63" : "#ffffff"));
+        g.setColorAt(1.0, QColor(darkMode ? "#1d4ed8" : "#dbeafe"));
+        p.setBrush(g);
         p.setPen(QPen(hovered ? accent : QColor("#60a5fa"), 1.8));
         p.drawEllipse(QPointF(0, 0), 24, 24);
 
-        QPolygonF north;
+        QPolygonF north, south;
         north << QPointF(10, -10) << QPointF(3, 3) << QPointF(-3, -3);
+        south << QPointF(-10, 10) << QPointF(3, 3) << QPointF(-3, -3);
         p.setPen(Qt::NoPen);
         p.setBrush(QColor("#f87171"));
         p.drawPolygon(north);
-
-        QPolygonF south;
-        south << QPointF(-10, 10) << QPointF(3, 3) << QPointF(-3, -3);
         p.setBrush(QColor(darkMode ? "#93c5fd" : "#2563eb"));
         p.drawPolygon(south);
     }
@@ -485,16 +611,15 @@ inline void drawTosLogo(QPainter& p, qreal sizePx, bool drawBorder = true) {
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    const qreal cx = sizePx * 0.5;
-    const qreal cy = sizePx * 0.5;
-    const qreal rad = sizePx * 0.485;
+    qreal cx = sizePx * 0.5;
+    qreal cy = sizePx * 0.5;
+    qreal rad = sizePx * 0.485;
 
-    QPainterPath clipPath;
-    clipPath.addEllipse(QPointF(cx, cy), rad, rad);
+    QPainterPath clip;
+    clip.addEllipse(QPointF(cx, cy), rad, rad);
 
     p.save();
-    p.setClipPath(clipPath);
-
+    p.setClipPath(clip);
     p.fillRect(QRectF(0, 0, sizePx, sizePx), QColor("#67858f"));
 
     static const QPointF kFullStars[] = {
@@ -519,16 +644,12 @@ inline void drawTosLogo(QPainter& p, qreal sizePx, bool drawBorder = true) {
     p.setPen(Qt::NoPen);
     if (sizePx >= 48.0) {
         p.setBrush(QColor(224, 236, 240, 230));
-        const qreal dotR = qMax(0.85, sizePx * 0.0085);
-        for (const QPointF& st : kFullStars) {
-            p.drawEllipse(QPointF(st.x() * sizePx, st.y() * sizePx), dotR, dotR);
-        }
+        qreal dr = qMax(0.85, sizePx * 0.0085);
+        for (const QPointF& st : kFullStars) p.drawEllipse(QPointF(st.x() * sizePx, st.y() * sizePx), dr, dr);
     } else {
         p.setBrush(QColor(240, 248, 252, 245));
-        const qreal dotR = qMax(0.68, sizePx * 0.022);
-        for (const QPointF& st : kSmallStars) {
-            p.drawEllipse(QPointF(st.x() * sizePx, st.y() * sizePx), dotR, dotR);
-        }
+        qreal dr = qMax(0.68, sizePx * 0.022);
+        for (const QPointF& st : kSmallStars) p.drawEllipse(QPointF(st.x() * sizePx, st.y() * sizePx), dr, dr);
     }
 
     auto pt = [&](qreal x, qreal y) { return QPointF(x * sizePx, y * sizePx); };
@@ -555,7 +676,6 @@ inline void drawTosLogo(QPainter& p, qreal sizePx, bool drawBorder = true) {
     eye << pt(0.558, 0.410) << pt(0.529, 0.449) << pt(0.469, 0.475) << pt(0.498, 0.430);
     p.setBrush(QColor("#0f1115"));
     p.drawPolygon(eye);
-
     p.restore();
 
     if (drawBorder) {
@@ -563,7 +683,6 @@ inline void drawTosLogo(QPainter& p, qreal sizePx, bool drawBorder = true) {
         p.setPen(QPen(QColor(255, 255, 255, 55), qMax(1.0, sizePx * 0.014)));
         p.drawEllipse(QPointF(cx, cy), rad, rad);
     }
-
     p.restore();
 }
 
@@ -578,7 +697,6 @@ inline QPixmap tosLogoPixmap(int sizePx, bool drawBorder = true) {
     QPainter p(&pm);
     drawTosLogo(p, static_cast<qreal>(px), drawBorder);
     p.end();
-
     QPixmapCache::insert(key, pm);
     return pm;
 }
@@ -587,12 +705,11 @@ inline QPixmap accountAvatarPixmap(const QString& avatarPath, int sizePx, const 
     int px = qBound(18, sizePx, 256);
     QFileInfo fi(avatarPath);
     bool hasImg = !avatarPath.isEmpty() && fi.exists() && fi.isFile();
-    QString bHex = borderColor.isValid() ? borderColor.name() : "none";
     QString key = QString("tos_av|%1|%2|%3|%4")
         .arg(hasImg ? fi.absoluteFilePath() : "default_wolf")
         .arg(hasImg ? fi.lastModified().toMSecsSinceEpoch() : 0)
         .arg(px)
-        .arg(bHex);
+        .arg(borderColor.isValid() ? borderColor.name() : "none");
 
     QPixmap cached;
     if (QPixmapCache::find(key, &cached)) return cached;
@@ -604,19 +721,17 @@ inline QPixmap accountAvatarPixmap(const QString& avatarPath, int sizePx, const 
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
     qreal pad = borderColor.isValid() ? 1.5 : 0.5;
-    QRectF circleRect(pad, pad, px - pad * 2.0, px - pad * 2.0);
+    QRectF rc(pad, pad, px - pad * 2.0, px - pad * 2.0);
     QPainterPath clip;
-    clip.addEllipse(circleRect);
+    clip.addEllipse(rc);
 
     if (hasImg) {
         QPixmap raw(avatarPath);
         if (!raw.isNull()) {
-            QPixmap scaled = raw.scaled(px, px, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-            int sx = (scaled.width() - px) / 2;
-            int sy = (scaled.height() - px) / 2;
+            QPixmap sc = raw.scaled(px, px, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
             p.save();
             p.setClipPath(clip);
-            p.drawPixmap(0, 0, scaled, sx, sy, px, px);
+            p.drawPixmap(0, 0, sc, (sc.width() - px) / 2, (sc.height() - px) / 2, px, px);
             p.restore();
         } else {
             drawTosLogo(p, static_cast<qreal>(px), !borderColor.isValid());
@@ -628,10 +743,9 @@ inline QPixmap accountAvatarPixmap(const QString& avatarPath, int sizePx, const 
     if (borderColor.isValid()) {
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(borderColor, qMax(1.4, px * 0.045)));
-        p.drawEllipse(circleRect);
+        p.drawEllipse(rc);
     }
     p.end();
-
     QPixmapCache::insert(key, pm);
     return pm;
 }
@@ -650,11 +764,10 @@ inline QPixmap pixmap(const QString& appId, int sizePx, bool darkMode, const QCo
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
     p.translate(px / 2.0, px / 2.0);
-    qreal scale = px / 58.0;
-    p.scale(scale, scale);
+    qreal s = px / 58.0;
+    p.scale(s, s);
     draw(p, appId, darkMode, accent, false, badge, customColor);
     p.end();
-
     QPixmapCache::insert(key, pm);
     return pm;
 }
@@ -684,15 +797,14 @@ inline QPair<QPixmap, QPoint> cursorPixmap(const OSTheme& theme, int overrideSiz
     qreal s = sz / 24.0;
     p.scale(s, s);
 
-    QPoint hotspot(qRound(1 * s), qRound(1 * s));
-
+    QPoint hot(qRound(1.5 * s), qRound(1.5 * s));
     if (theme.cursorStyle == "modern") {
         QPolygonF poly;
         poly << QPointF(2.0, 1.5) << QPointF(2.0, 19.0) << QPointF(7.2, 14.2) << QPointF(15.5, 13.5);
         p.setPen(QPen(strokeCol, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.setBrush(fillCol);
         p.drawPolygon(poly);
-        hotspot = QPoint(qRound(2 * s), qRound(1.5 * s));
+        hot = QPoint(qRound(2 * s), qRound(1.5 * s));
     } else if (theme.cursorStyle == "minimal") {
         p.setPen(QPen(strokeCol, 1.8));
         p.setBrush(fillCol);
@@ -700,7 +812,7 @@ inline QPair<QPixmap, QPoint> cursorPixmap(const OSTheme& theme, int overrideSiz
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(theme.effectiveAccent()));
         p.drawEllipse(QPointF(12.0, 12.0), 2.2, 2.2);
-        hotspot = QPoint(sz / 2, sz / 2);
+        hot = QPoint(sz / 2, sz / 2);
     } else if (theme.cursorStyle == "crosshair") {
         p.setPen(QPen(strokeCol, 2.8, Qt::SolidLine, Qt::RoundCap));
         p.drawLine(QPointF(12.0, 3.0), QPointF(12.0, 8.2));
@@ -715,7 +827,7 @@ inline QPair<QPixmap, QPoint> cursorPixmap(const OSTheme& theme, int overrideSiz
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(theme.effectiveAccent()));
         p.drawEllipse(QPointF(12.0, 12.0), 2.0, 2.0);
-        hotspot = QPoint(sz / 2, sz / 2);
+        hot = QPoint(sz / 2, sz / 2);
     } else {
         QPolygonF arrow;
         arrow << QPointF(1.5, 1.5) << QPointF(1.5, 18.2) << QPointF(5.4, 14.3)
@@ -723,10 +835,8 @@ inline QPair<QPixmap, QPoint> cursorPixmap(const OSTheme& theme, int overrideSiz
         p.setPen(QPen(strokeCol, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.setBrush(fillCol);
         p.drawPolygon(arrow);
-        hotspot = QPoint(qRound(1.5 * s), qRound(1.5 * s));
     }
-
-    return {pm, hotspot};
+    return {pm, hot};
 }
 
 }
@@ -737,7 +847,26 @@ public:
     std::function<const QPixmap*()> sharedBackdropProvider;
 
     explicit GlassFrame(QWidget* parent = nullptr) : QFrame(parent) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_TranslucentBackground, false);
+        setAttribute(Qt::WA_OpaquePaintEvent, true);
+        setAutoFillBackground(true);
+    }
+
+    void setSolidBar(const QColor& bg, const QColor& topLine) {
+        m_glass = false;
+        m_radius = 0;
+        m_drawBorder = false;
+        m_solidBar = true;
+        m_solidBg = QColor(bg.red(), bg.green(), bg.blue(), 255);
+        m_topLine = topLine;
+
+        setAttribute(Qt::WA_TranslucentBackground, false);
+        setAttribute(Qt::WA_OpaquePaintEvent, true);
+        setAutoFillBackground(true);
+        QPalette pal = palette();
+        pal.setColor(QPalette::Window, m_solidBg);
+        setPalette(pal);
+        update();
     }
 
     void setGlassAppearance(bool glass, bool dark, int radius,
@@ -745,51 +874,62 @@ public:
                             bool drawBorder = true, int customTintAlpha = -1) {
         m_glass = glass;
         m_dark = dark;
-        m_radius = radius;
+        m_radius = qMax(0, radius);
         m_solidBg = solidBg;
         m_borderCol = borderCol;
         m_drawBorder = drawBorder;
         m_customTintAlpha = customTintAlpha;
+        m_solidBar = false;
+
+        bool opaque = (!m_glass && m_radius == 0 && m_solidBg.alpha() == 255);
+        setAttribute(Qt::WA_TranslucentBackground, !opaque);
+        setAttribute(Qt::WA_OpaquePaintEvent, opaque);
+        setAutoFillBackground(opaque);
+        if (opaque) {
+            QPalette pal = palette();
+            pal.setColor(QPalette::Window, m_solidBg);
+            setPalette(pal);
+        }
         update();
     }
 
 protected:
-    void mousePressEvent(QMouseEvent* e) override {
-        e->accept();
-    }
-    void mouseMoveEvent(QMouseEvent* e) override {
-        e->accept();
-    }
-    void mouseReleaseEvent(QMouseEvent* e) override {
-        e->accept();
-    }
+    void mousePressEvent(QMouseEvent* e) override { e->accept(); }
+    void mouseMoveEvent(QMouseEvent* e) override { e->accept(); }
+    void mouseReleaseEvent(QMouseEvent* e) override { e->accept(); }
 
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
-        const bool rounded = (m_radius > 0);
+        if (m_solidBar) {
+            p.fillRect(rect(), m_solidBg);
+            if (m_topLine.alpha() > 0) p.fillRect(0, 0, width(), 1, m_topLine);
+            return;
+        }
+
+        bool rounded = (m_radius > 0);
         if (rounded) p.setRenderHint(QPainter::Antialiasing, true);
 
         QRectF r = m_drawBorder ? QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5) : QRectF(rect());
-        QPainterPath path;
         if (rounded) {
+            QPainterPath path;
             path.addRoundedRect(r, m_radius, m_radius);
             p.setClipPath(path);
         }
 
         if (m_glass) {
-            const QPixmap* sharedBg = sharedBackdropProvider ? sharedBackdropProvider() : nullptr;
-            if (sharedBg && !sharedBg->isNull()) {
-                QRect src = geometry().intersected(sharedBg->rect());
+            const QPixmap* bg = sharedBackdropProvider ? sharedBackdropProvider() : nullptr;
+            if (bg && !bg->isNull()) {
+                QRect src = geometry().intersected(bg->rect());
                 if (!src.isEmpty()) {
                     QRect dst(src.x() - geometry().x(), src.y() - geometry().y(), src.width(), src.height());
-                    p.drawPixmap(dst, *sharedBg, src);
+                    p.drawPixmap(dst, *bg, src);
                 }
             } else if (backdropProvider) {
-                QPixmap bg = backdropProvider(geometry());
-                if (!bg.isNull()) p.drawPixmap(rect(), bg);
+                QPixmap snap = backdropProvider(geometry());
+                if (!snap.isNull()) p.drawPixmap(rect(), snap);
             }
-            int alpha = (m_customTintAlpha >= 0) ? m_customTintAlpha : (m_dark ? 162 : 145);
-            QColor tint = m_dark ? QColor(16, 16, 20, alpha) : QColor(255, 255, 255, alpha);
+            int a = (m_customTintAlpha >= 0) ? m_customTintAlpha : (m_dark ? 168 : 155);
+            QColor tint = m_dark ? QColor(16, 16, 20, a) : QColor(255, 255, 255, a);
             p.fillRect(rect(), tint);
         } else {
             p.fillRect(rect(), m_solidBg);
@@ -813,11 +953,13 @@ protected:
 private:
     bool m_glass = false;
     bool m_dark = true;
-    int m_radius = 12;
-    bool m_drawBorder = true;
+    int m_radius = 0;
+    bool m_drawBorder = false;
+    bool m_solidBar = false;
     int m_customTintAlpha = -1;
-    QColor m_solidBg = QColor("#16161a");
-    QColor m_borderCol = QColor("#2a2a32");
+    QColor m_solidBg = QColor("#16171c");
+    QColor m_borderCol = QColor("#2e2e38");
+    QColor m_topLine;
 };
 
 class ToggleSwitch : public QWidget {
@@ -875,18 +1017,17 @@ protected:
 
         QRectF track(1.0, 1.0, 44.0, 22.0);
         QColor offBg = m_dark ? QColor("#3a3a44") : QColor("#d4d4d8");
-        QColor trackCol(
+        QColor col(
             qRound(offBg.red() + (m_accent.red() - offBg.red()) * m_pos),
             qRound(offBg.green() + (m_accent.green() - offBg.green()) * m_pos),
             qRound(offBg.blue() + (m_accent.blue() - offBg.blue()) * m_pos)
         );
 
         p.setPen(Qt::NoPen);
-        p.setBrush(trackCol);
+        p.setBrush(col);
         p.drawRoundedRect(track, 11.0, 11.0);
 
-        qreal knobX = 4.0 + m_pos * 22.0;
-        QRectF knob(knobX, 4.0, 16.0, 16.0);
+        QRectF knob(4.0 + m_pos * 22.0, 4.0, 16.0, 16.0);
         QColor knobCol = (m_checked && m_accent.lightness() > 200) ? QColor("#18181b") : QColor("#ffffff");
         p.setBrush(knobCol);
         p.setPen(QPen(QColor(0, 0, 0, 32), 0.7));
@@ -924,7 +1065,7 @@ public:
         m_marqueeTimer->setInterval(25);
         connect(m_marqueeTimer, &QTimer::timeout, this, [this]() {
             if (!m_isHovered) { m_marqueeTimer->stop(); return; }
-            m_marqueeOffset += 1;
+            ++m_marqueeOffset;
             update();
         });
     }
@@ -947,9 +1088,7 @@ public:
         m_customIconPixmap = QPixmap();
         if (!iconPath.isEmpty() && QFileInfo::exists(iconPath)) {
             QPixmap pm(iconPath);
-            if (pm.isNull()) {
-                pm = QIcon(iconPath).pixmap(128, 128);
-            }
+            if (pm.isNull()) pm = QIcon(iconPath).pixmap(128, 128);
             if (!pm.isNull()) {
                 m_customIconPixmap = pm.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation);
             }
@@ -980,6 +1119,12 @@ protected:
         update();
     }
 
+    void hideEvent(QHideEvent* e) override {
+        m_isHovered = false;
+        if (m_marqueeTimer) m_marqueeTimer->stop();
+        QWidget::hideEvent(e);
+    }
+
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() == Qt::LeftButton) {
             m_pressed = true;
@@ -993,14 +1138,14 @@ protected:
 
     void mouseMoveEvent(QMouseEvent* e) override {
         if (m_pressed && m_draggable && (e->buttons() & Qt::LeftButton)) {
-            QPoint delta = e->globalPosition().toPoint() - m_pressGlobal;
-            if (!m_dragging && delta.manhattanLength() >= 6) {
+            QPoint d = e->globalPosition().toPoint() - m_pressGlobal;
+            if (!m_dragging && d.manhattanLength() >= 6) {
                 m_dragging = true;
                 setCursor(Qt::ClosedHandCursor);
                 raise();
             }
             if (m_dragging) {
-                QPoint next = m_startPos + delta;
+                QPoint next = m_startPos + d;
                 if (QWidget* p = parentWidget()) {
                     next.setX(qBound(8, next.x(), qMax(8, p->width() - width() - 8)));
                     next.setY(qBound(8, next.y(), qMax(8, p->height() - height() - 8)));
@@ -1013,13 +1158,13 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent* e) override {
         if (m_pressed && e->button() == Qt::LeftButton) {
-            bool wasDragging = m_dragging;
+            bool wasDrag = m_dragging;
             m_pressed = false;
             m_dragging = false;
             setCursor(Qt::PointingHandCursor);
             update();
 
-            if (wasDragging) {
+            if (wasDrag) {
                 if (onDropped) onDropped(pos());
             } else if (rect().contains(e->position().toPoint())) {
                 if ((e->modifiers() & Qt::ControlModifier) && onSelectToggle) {
@@ -1067,38 +1212,15 @@ protected:
         p.save();
         p.translate(width() / 2.0, (34.0 * s) + lift);
         p.scale(s, s);
-
         if (!m_customIconPixmap.isNull()) {
             p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            QRectF target(-24.0, -24.0, 48.0, 48.0);
             QSizeF sz = m_customIconPixmap.size();
-            sz.scale(target.size(), Qt::KeepAspectRatio);
-            QRectF drawRect(-sz.width() / 2.0, -sz.height() / 2.0, sz.width(), sz.height());
-            p.drawPixmap(drawRect.toRect(), m_customIconPixmap);
-        } else if (m_iconKind == "file_manager" || m_iconKind == "file_folder") {
-            drawFolderSilhouette(p);
-        } else if (m_iconKind == "terminal") {
-            drawTerminalHexSilhouette(p);
-        } else if (m_iconKind == "code_editor") {
-            drawCodeEditorSilhouette(p);
-        } else if (m_iconKind == "media_viewer") {
-            drawMediaPrismSilhouette(p);
-        } else if (m_iconKind == "cleaner") {
-            drawCleanerSparkleSilhouette(p);
-        } else if (m_iconKind == "task_manager") {
-            drawTaskManagerSilhouette(p);
-        } else if (m_iconKind == "settings") {
-            drawGearRosetteSilhouette(p);
-        } else if (m_iconKind == "installer") {
-            drawInstallerBoxSilhouette(p);
-        } else if (m_iconKind == "screen_recorder") {
-            drawScreenRecorderSilhouette(p);
-        } else if (m_iconKind == "tapp" || m_iconKind == "plugin") {
-            drawCustomAppSilhouette(p);
-        } else if (m_iconKind == "file_doc") {
-            drawDocumentSilhouette(p);
+            sz.scale(QSizeF(48.0, 48.0), Qt::KeepAspectRatio);
+            QRectF dr(-sz.width() / 2.0, -sz.height() / 2.0, sz.width(), sz.height());
+            p.drawPixmap(dr.toRect(), m_customIconPixmap);
         } else {
-            drawCompassOrbSilhouette(p);
+            QString bdg = m_badge.isEmpty() ? m_label.left(3).toUpper() : m_badge;
+            OSIcons::draw(p, m_iconKind, m_dark, m_accent, m_isHovered, bdg, m_customColor);
         }
         p.restore();
 
@@ -1108,44 +1230,41 @@ protected:
         p.setFont(f);
 
         qreal labelTop = 66.0 * s;
-        QRectF innerText(4.0, labelTop, width() - 8.0, height() - labelTop);
+        QRectF inner(4.0, labelTop, width() - 8.0, height() - labelTop);
         int textW = p.fontMetrics().horizontalAdvance(m_label);
-        int availW = qRound(innerText.width());
+        int availW = qRound(inner.width());
 
         if (m_isHovered && textW <= availW && m_marqueeTimer && m_marqueeTimer->isActive()) {
             m_marqueeTimer->stop();
         }
 
-        auto drawLabelText = [&](const QColor& col, qreal dy) {
+        auto drawTxt = [&](const QColor& col, qreal dx, qreal dy) {
             p.setPen(col);
-            QRectF r = innerText.translated(0, dy);
+            QRectF r = inner.translated(dx, dy);
             if (m_isHovered && textW > availW) {
                 int maxShift = textW - availW + 8;
-                int pauseFrames = 18;
-                int cycle = pauseFrames + maxShift + pauseFrames;
-                int posInCycle = m_marqueeOffset % qMax(1, cycle);
-                int shift = 0;
-                if (posInCycle > pauseFrames) {
-                    shift = qMin(posInCycle - pauseFrames, maxShift);
-                }
+                int pause = 18;
+                int cycle = pause + maxShift + pause;
+                int pos = m_marqueeOffset % qMax(1, cycle);
+                int shift = (pos > pause) ? qMin(pos - pause, maxShift) : 0;
                 p.save();
                 p.setClipRect(r);
                 p.drawText(QRectF(r.left() - shift, r.top(), textW + 16, r.height()),
                            Qt::AlignVCenter | Qt::AlignLeft, m_label);
                 p.restore();
             } else {
-                QString shown = p.fontMetrics().elidedText(m_label, Qt::ElideRight, availW);
-                p.drawText(r, Qt::AlignCenter, shown);
+                p.drawText(r, Qt::AlignCenter, p.fontMetrics().elidedText(m_label, Qt::ElideRight, availW));
             }
         };
 
         if (m_dark) {
-            drawLabelText(QColor(0, 0, 0, 195), 1.5);
-            drawLabelText(QColor(0, 0, 0, 120), 0.7);
-            drawLabelText(QColor("#ffffff"), 0.0);
+            drawTxt(QColor(0, 0, 0, 200), 0.0, 1.4);
+            drawTxt(QColor(0, 0, 0, 125), 0.7, 0.7);
+            drawTxt(QColor("#ffffff"), 0.0, 0.0);
         } else {
-            drawLabelText(QColor(255, 255, 255, 160), 1.0);
-            drawLabelText(QColor("#18181b"), 0.0);
+            drawTxt(QColor(255, 255, 255, 205), 0.0, 1.0);
+            drawTxt(QColor(255, 255, 255, 155), 0.0, -0.8);
+            drawTxt(QColor("#18181b"), 0.0, 0.0);
         }
     }
 
@@ -1169,291 +1288,6 @@ private:
     QPoint m_startPos;
     QTimer* m_marqueeTimer = nullptr;
     int m_marqueeOffset = 0;
-
-    void drawScreenRecorderSilhouette(QPainter& p) {
-        QPainterPath card;
-        card.addRoundedRect(QRectF(-24, -20, 48, 40), 10, 10);
-        QLinearGradient grad(-24, -20, 24, 20);
-        grad.setColorAt(0.0, QColor(m_dark ? "#3b2328" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#7f1d1d" : "#fee2e2"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor("#ef4444"), 1.8));
-        p.drawPath(card);
-
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(m_dark ? "#fca5a5" : "#dc2626"), 1.8));
-        p.drawEllipse(QPointF(0, 0), 11, 11);
-
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#ef4444"));
-        p.drawEllipse(QPointF(0, 0), 6.2, 6.2);
-    }
-
-    void drawInstallerBoxSilhouette(QPainter& p) {
-        QPainterPath card;
-        card.addRoundedRect(QRectF(-24, -22, 48, 44), 10, 10);
-        QLinearGradient grad(-24, -22, 24, 22);
-        grad.setColorAt(0.0, QColor(m_dark ? "#2b3548" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#0e4f73" : "#e0f2fe"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor("#38bdf8"), 1.8));
-        p.drawPath(card);
-
-        p.setPen(QPen(QColor(m_dark ? "#7dd3fc" : "#0284c7"), 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.drawLine(QPointF(0, -11), QPointF(0, 5));
-        p.drawLine(QPointF(-7, -1), QPointF(0, 6));
-        p.drawLine(QPointF(7, -1), QPointF(0, 6));
-        p.drawLine(QPointF(-11, 11), QPointF(11, 11));
-    }
-
-    void drawCustomAppSilhouette(QPainter& p) {
-        QColor baseCol = m_customColor.isEmpty() ? QColor("#10b981") : QColor(m_customColor);
-        if (!baseCol.isValid()) baseCol = QColor("#10b981");
-
-        QPainterPath card;
-        card.addRoundedRect(QRectF(-24, -22, 48, 44), 11, 11);
-        QLinearGradient grad(-24, -22, 24, 22);
-        grad.setColorAt(0.0, QColor(m_dark ? "#30323e" : "#ffffff"));
-        grad.setColorAt(1.0, baseCol.darker(m_dark ? 145 : 105));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : baseCol.lighter(m_dark ? 120 : 100), 1.8));
-        p.drawPath(card);
-
-        QString code = m_badge.isEmpty() ? m_label.left(3).toUpper() : m_badge.left(4);
-        QFont bf = font();
-        bf.setPointSize(10);
-        bf.setBold(true);
-        p.setFont(bf);
-        p.setPen(QColor("#ffffff"));
-        p.drawText(QRectF(-22, -12, 44, 24), Qt::AlignCenter, code);
-
-        p.setPen(Qt::NoPen);
-        p.setBrush(baseCol.lighter(125));
-        p.drawEllipse(QPointF(16, -14), 3.5, 3.5);
-    }
-
-    void drawTaskManagerSilhouette(QPainter& p) {
-        QPainterPath card;
-        card.addRoundedRect(QRectF(-25, -21, 50, 42), 10, 10);
-        QLinearGradient grad(-25, -21, 25, 21);
-        grad.setColorAt(0.0, QColor(m_dark ? "#263834" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#0d5c46" : "#d1fae5"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor("#34d399"), 1.8));
-        p.drawPath(card);
-
-        QPainterPath pulse;
-        pulse.moveTo(-17, 2); pulse.lineTo(-9, 2); pulse.lineTo(-4, -10);
-        pulse.lineTo(3, 10); pulse.lineTo(8, -2); pulse.lineTo(17, -2);
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(m_dark ? "#6ee7b7" : "#059669"), 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.drawPath(pulse);
-    }
-
-    void drawFolderSilhouette(QPainter& p) {
-        QPainterPath folder;
-        folder.moveTo(-26, -16);
-        folder.quadTo(-26, -22, -20, -22);
-        folder.lineTo(-6, -22);
-        folder.lineTo(0, -15);
-        folder.lineTo(20, -15);
-        folder.quadTo(26, -15, 26, -9);
-        folder.lineTo(26, 17);
-        folder.quadTo(26, 23, 20, 23);
-        folder.lineTo(-20, 23);
-        folder.quadTo(-26, 23, -26, 17);
-        folder.closeSubpath();
-
-        QLinearGradient grad(0, -22, 0, 23);
-        grad.setColorAt(0.0, QColor(m_dark ? "#473725" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#783f0f" : "#fef3c7"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor("#fbbf24"), 1.8));
-        p.drawPath(folder);
-
-        p.setPen(QPen(QColor(251, 191, 36, 175), 1.4));
-        p.drawLine(QPointF(-23, -4), QPointF(23, -4));
-    }
-
-    void drawTerminalHexSilhouette(QPainter& p) {
-        QPainterPath hex;
-        hex.moveTo(-16, -23); hex.lineTo(16, -23); hex.lineTo(26, -13);
-        hex.lineTo(26, 13); hex.lineTo(16, 23); hex.lineTo(-16, 23);
-        hex.lineTo(-26, 13); hex.lineTo(-26, -13); hex.closeSubpath();
-
-        QLinearGradient grad(-26, -23, 26, 23);
-        grad.setColorAt(0.0, QColor(m_dark ? "#323542" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#1d1f28" : "#f4f4f5"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor(m_dark ? "#94a3b8" : "#3f3f46"), 1.8));
-        p.drawPath(hex);
-
-        p.setPen(QPen(QColor(m_dark ? "#38bdf8" : m_accent.name()), 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.drawLine(QPointF(-11, -6), QPointF(-3, 0));
-        p.drawLine(QPointF(-11, 6), QPointF(-3, 0));
-        p.setPen(QPen(QColor(m_dark ? "#e2e8f0" : m_accent.name()), 2.4, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(QPointF(2, 6), QPointF(12, 6));
-    }
-
-    void drawCodeEditorSilhouette(QPainter& p) {
-        QPainterPath card;
-        card.addRoundedRect(QRectF(-25, -22, 50, 44), 10, 10);
-        QLinearGradient grad(-25, -22, 25, 22);
-        grad.setColorAt(0.0, QColor(m_dark ? "#312e59" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#4338ca" : "#e0e7ff"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor("#818cf8"), 1.8));
-        p.drawPath(card);
-
-        p.setPen(QPen(QColor(m_dark ? "#c7d2fe" : "#4f46e5"), 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.drawLine(QPointF(-14, 0), QPointF(-7, -7));
-        p.drawLine(QPointF(-14, 0), QPointF(-7, 7));
-        p.drawLine(QPointF(14, 0), QPointF(7, -7));
-        p.drawLine(QPointF(14, 0), QPointF(7, 7));
-        p.drawLine(QPointF(3, -9), QPointF(-3, 9));
-    }
-
-    void drawDocumentSilhouette(QPainter& p) {
-        QPainterPath page;
-        page.moveTo(-18, -23); page.lineTo(8, -23); page.lineTo(20, -11);
-        page.lineTo(20, 21); page.quadTo(20, 24, 17, 24);
-        page.lineTo(-17, 24); page.quadTo(-20, 24, -20, 21);
-        page.lineTo(-20, -20); page.quadTo(-20, -23, -17, -23);
-        page.closeSubpath();
-
-        QColor badgeCol("#64748b");
-        if (m_badge == "PY") badgeCol = QColor("#10b981");
-        else if (m_badge == "TAPP") badgeCol = QColor("#0ea5e9");
-        else if (m_badge == "TOS") badgeCol = QColor("#22c55e");
-        else if (m_badge == "CPP" || m_badge == "C" || m_badge == "HPP" || m_badge == "H") badgeCol = QColor("#3b82f6");
-        else if (m_badge == "JS" || m_badge == "TS" || m_badge == "JSON" || m_badge == "HTML") badgeCol = QColor("#f59e0b");
-        else if (m_badge == "PNG" || m_badge == "JPG" || m_badge == "MP4" || m_badge == "MKV") badgeCol = QColor("#ec4899");
-
-        QLinearGradient grad(0, -23, 0, 24);
-        grad.setColorAt(0.0, QColor(m_dark ? "#353744" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#22242e" : "#f4f4f5"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : badgeCol.lighter(m_dark ? 115 : 100), 1.6));
-        p.drawPath(page);
-
-        QPainterPath fold;
-        fold.moveTo(8, -23); fold.lineTo(8, -11); fold.lineTo(20, -11);
-        p.setBrush(m_dark ? QColor("#4b4e5f") : QColor("#e4e4e7"));
-        p.setPen(QPen(badgeCol.lighter(m_dark ? 115 : 100), 1.1));
-        p.drawPath(fold);
-
-        p.setPen(QPen(m_dark ? QColor("#64748b") : QColor("#d4d4d8"), 1.6, Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(QPointF(-12, -10), QPointF(2, -10));
-        p.drawLine(QPointF(-12, -3), QPointF(10, -3));
-
-        QString extTxt = m_badge.isEmpty() ? "FILE" : m_badge.left(4);
-        QRectF pillRect(-16, 4, 32, 14);
-        p.setPen(Qt::NoPen);
-        p.setBrush(badgeCol);
-        p.drawRoundedRect(pillRect, 4, 4);
-
-        QFont bf = font();
-        bf.setPointSize(7);
-        bf.setBold(true);
-        p.setFont(bf);
-        p.setPen(QColor("#ffffff"));
-        p.drawText(pillRect, Qt::AlignCenter, extTxt);
-    }
-
-    void drawMediaPrismSilhouette(QPainter& p) {
-        QPainterPath prism;
-        prism.moveTo(0, -25);
-        prism.quadTo(6, -25, 22, -7); prism.quadTo(26, 0, 22, 7);
-        prism.quadTo(6, 25, 0, 25); prism.quadTo(-6, 25, -22, 7);
-        prism.quadTo(-26, 0, -22, -7); prism.quadTo(-6, -25, 0, -25);
-        prism.closeSubpath();
-
-        QLinearGradient grad(-22, -22, 22, 22);
-        grad.setColorAt(0.0, QColor(m_dark ? "#402659" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#6b21a8" : "#f3e8ff"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor("#c084fc"), 1.8));
-        p.drawPath(prism);
-
-        QPolygonF playTri;
-        playTri << QPointF(-5, -8) << QPointF(9, 0) << QPointF(-5, 8);
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(m_dark ? "#f3e8ff" : "#9333ea"));
-        p.drawPolygon(playTri);
-    }
-
-    void drawCleanerSparkleSilhouette(QPainter& p) {
-        QPainterPath drop;
-        drop.moveTo(0, -25);
-        drop.cubicTo(16, -10, 24, 2, 20, 14);
-        drop.cubicTo(16, 24, -16, 24, -20, 14);
-        drop.cubicTo(-24, 2, -16, -10, 0, -25);
-        drop.closeSubpath();
-
-        QLinearGradient grad(0, -25, 0, 24);
-        grad.setColorAt(0.0, QColor(m_dark ? "#223c36" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#047857" : "#d1fae5"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor("#34d399"), 1.8));
-        p.drawPath(drop);
-
-        QPainterPath star;
-        star.moveTo(0, -7); star.quadTo(2, 3, 11, 5);
-        star.quadTo(2, 7, 0, 16); star.quadTo(-2, 7, -11, 5);
-        star.quadTo(-2, 3, 0, -7); star.closeSubpath();
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(m_dark ? "#a7f3d0" : "#10b981"));
-        p.drawPath(star);
-    }
-
-    void drawGearRosetteSilhouette(QPainter& p) {
-        QPainterPath gear;
-        const int teeth = 8;
-        const int steps = teeth * 8;
-        for (int i = 0; i <= steps; ++i) {
-            qreal angle = (2.0 * M_PI * i) / steps;
-            qreal wave = qCos(teeth * angle);
-            qreal r = 21.5 + 3.5 * qBound(-1.0, wave * 1.4, 1.0);
-            QPointF pt(r * qCos(angle), r * qSin(angle));
-            if (i == 0) gear.moveTo(pt);
-            else gear.lineTo(pt);
-        }
-        gear.closeSubpath();
-
-        QLinearGradient grad(0, -25, 0, 25);
-        grad.setColorAt(0.0, QColor(m_dark ? "#2c3d52" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#0369a1" : "#e0f2fe"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor("#38bdf8"), 1.8));
-        p.drawPath(gear);
-
-        p.setBrush(QColor(m_dark ? "#1e293b" : "#ffffff"));
-        p.setPen(QPen(QColor("#7dd3fc"), 1.6));
-        p.drawEllipse(QPointF(0, 0), 8.5, 8.5);
-        p.setBrush(QColor(m_dark ? "#38bdf8" : m_accent.name()));
-        p.setPen(Qt::NoPen);
-        p.drawEllipse(QPointF(0, 0), 3.2, 3.2);
-    }
-
-    void drawCompassOrbSilhouette(QPainter& p) {
-        QLinearGradient grad(-20, -20, 20, 20);
-        grad.setColorAt(0.0, QColor(m_dark ? "#2a3b63" : "#ffffff"));
-        grad.setColorAt(1.0, QColor(m_dark ? "#1d4ed8" : "#dbeafe"));
-        p.setBrush(grad);
-        p.setPen(QPen(m_isHovered ? m_accent : QColor("#60a5fa"), 1.8));
-        p.drawEllipse(QPointF(0, 0), 24, 24);
-
-        QPolygonF north;
-        north << QPointF(10, -10) << QPointF(3, 3) << QPointF(-3, -3);
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#f87171"));
-        p.drawPolygon(north);
-
-        QPolygonF south;
-        south << QPointF(-10, 10) << QPointF(3, 3) << QPointF(-3, -3);
-        p.setBrush(QColor(m_dark ? "#93c5fd" : "#2563eb"));
-        p.drawPolygon(south);
-    }
 };
 
 namespace OSPath {
@@ -1464,38 +1298,30 @@ inline QString realHome() {
 
 inline void ensureVirtualRootLayout(const QString& root) {
     QDir dir(root);
-    dir.mkpath(".");
-    dir.mkpath("Desktop");
-    dir.mkpath("Documents");
-    dir.mkpath("Downloads");
-    dir.mkpath("Apps");
-    dir.mkpath("bin");
-    dir.mkpath("etc");
-    dir.mkpath("tmp");
-    dir.mkpath(".os_etc");
+    for (const QString& sub : QStringList{".", "Desktop", "Documents", "Downloads", "Apps", "bin", "etc", "tmp", ".os_etc"}) {
+        dir.mkpath(sub);
+    }
 
-    auto linkIfMissing = [&](const QString& linkRel, const QString& targetRel) {
-        QString linkPath = dir.filePath(linkRel);
-        if (QFileInfo::exists(linkPath) || QFileInfo(linkPath).isSymLink()) return;
-        QString realTarget = QDir::cleanPath(QDir(QFileInfo(linkPath).absolutePath()).filePath(targetRel));
-        if (QFileInfo::exists(realTarget)) {
-            QFile::link(targetRel, linkPath);
-        }
+    auto linkMissing = [&](const QString& rel, const QString& targetRel) {
+        QString lp = dir.filePath(rel);
+        if (QFileInfo::exists(lp) || QFileInfo(lp).isSymLink()) return;
+        QString realTgt = QDir::cleanPath(QDir(QFileInfo(lp).absolutePath()).filePath(targetRel));
+        if (QFileInfo::exists(realTgt)) QFile::link(targetRel, lp);
     };
 
-    linkIfMissing("etc/os-release", "../.os_etc/os-release");
-    linkIfMissing("etc/hostname", "../.os_etc/hostname");
-    linkIfMissing("etc/username", "../.os_etc/username");
-    linkIfMissing("etc/config.json", "../config.json");
-    linkIfMissing("etc/terminal_config.json", "../terminal_config.json");
+    linkMissing("etc/os-release", "../.os_etc/os-release");
+    linkMissing("etc/hostname", "../.os_etc/hostname");
+    linkMissing("etc/username", "../.os_etc/username");
+    linkMissing("etc/config.json", "../config.json");
+    linkMissing("etc/terminal_config.json", "../terminal_config.json");
 }
 
 inline QString sandboxRoot() {
     QString root = QDir(realHome()).filePath("TOS_Space");
-    static bool initialized = false;
-    if (!initialized || !QDir(root).exists()) {
+    static bool init = false;
+    if (!init || !QDir(root).exists()) {
         ensureVirtualRootLayout(root);
-        initialized = true;
+        init = true;
     }
     return QDir::cleanPath(QFileInfo(root).absoluteFilePath());
 }
@@ -1552,8 +1378,7 @@ inline QString toTosSpacePath(const QString& realPath) {
 inline QString fromTosSpacePath(const QString& path) {
     QString p = path.trimmed();
     QString sb = sandboxRoot();
-    if (p.isEmpty()) return p;
-    if (p == sb || p.startsWith(sb + "/")) return p;
+    if (p.isEmpty() || p == sb || p.startsWith(sb + "/")) return p;
     if (p == "/tos_space" || p == "/tos_space/") return sb;
     if (p.startsWith("/tos_space/")) return sb + p.mid(10);
     if (p == "/home/tos_space" || p == "/home/tos_space/") return sb;
@@ -1566,11 +1391,11 @@ inline QString fromTosSpacePath(const QString& path) {
 }
 
 inline QString cleanKernelString() {
-    QString kType = QSysInfo::kernelType();
-    if (!kType.isEmpty()) kType[0] = kType[0].toUpper();
-    else kType = "Linux";
-    QString kVer = QSysInfo::kernelVersion().section('-', 0, 0).section('+', 0, 0).trimmed();
-    return kVer.isEmpty() ? kType : (kType + " " + kVer);
+    QString kt = QSysInfo::kernelType();
+    if (!kt.isEmpty()) kt[0] = kt[0].toUpper();
+    else kt = "Linux";
+    QString kv = QSysInfo::kernelVersion().section('-', 0, 0).section('+', 0, 0).trimmed();
+    return kv.isEmpty() ? kt : (kt + " " + kv);
 }
 
 }
@@ -1589,9 +1414,7 @@ struct OSAccount {
         QString src = displayName.trimmed().isEmpty() ? username.trimmed() : displayName.trimmed();
         if (src.isEmpty()) return "U";
         QStringList parts = src.split(' ', Qt::SkipEmptyParts);
-        if (parts.size() >= 2) {
-            return (parts[0].left(1) + parts[1].left(1)).toUpper();
-        }
+        if (parts.size() >= 2) return (parts[0].left(1) + parts[1].left(1)).toUpper();
         return src.left(2).toUpper();
     }
 };
@@ -1613,7 +1436,12 @@ struct AccountStore {
 
     static bool verifyPassword(const OSAccount& acc, const QString& rawPassword) {
         if (!acc.hasPassword()) return true;
-        return acc.passwordHash == hashPassword(acc.username, rawPassword);
+        QByteArray a = acc.passwordHash.toUtf8();
+        QByteArray b = hashPassword(acc.username, rawPassword).toUtf8();
+        if (a.size() != b.size()) return false;
+        unsigned char diff = 0;
+        for (int i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+        return diff == 0;
     }
 
     int indexOf(const QString& username) const {
@@ -1632,12 +1460,11 @@ struct AccountStore {
 
     void ensureDefault() {
         if (accounts.isEmpty()) {
-            QString envUser = qEnvironmentVariable("USER", "user").trimmed();
-            if (envUser.isEmpty()) envUser = "user";
+            QString u = qEnvironmentVariable("USER", "user").trimmed();
+            if (u.isEmpty()) u = "user";
             OSAccount def;
-            def.username = envUser;
-            def.displayName = envUser.left(1).toUpper() + envUser.mid(1);
-            def.passwordHash = "";
+            def.username = u;
+            def.displayName = u.left(1).toUpper() + u.mid(1);
             def.role = "Admin";
             def.avatarColor = "#10b981";
             accounts.push_back(def);
@@ -1659,12 +1486,12 @@ struct AccountStore {
                 QString u = o.value("username").toString().trimmed();
                 if (u.isEmpty()) continue;
                 OSAccount a;
-                a.username     = u;
-                a.displayName  = o.value("displayName").toString(u);
+                a.username = u;
+                a.displayName = o.value("displayName").toString(u);
                 a.passwordHash = o.value("passwordHash").toString();
-                a.role         = o.value("role").toString("Standard");
-                a.avatarColor  = o.value("avatarColor").toString("#3b82f6");
-                a.avatarPath   = o.value("avatarPath").toString();
+                a.role = o.value("role").toString("Standard");
+                a.avatarColor = o.value("avatarColor").toString("#3b82f6");
+                a.avatarPath = o.value("avatarPath").toString();
                 accounts.push_back(a);
             }
         }
@@ -1681,12 +1508,12 @@ struct AccountStore {
         QJsonArray arr;
         for (const auto& a : accounts) {
             QJsonObject o;
-            o["username"]     = a.username;
-            o["displayName"]  = a.displayName;
+            o["username"] = a.username;
+            o["displayName"] = a.displayName;
             o["passwordHash"] = a.passwordHash;
-            o["role"]         = a.role;
-            o["avatarColor"]  = a.avatarColor;
-            o["avatarPath"]   = a.avatarPath;
+            o["role"] = a.role;
+            o["avatarColor"] = a.avatarColor;
+            o["avatarPath"] = a.avatarPath;
             arr.append(o);
         }
         root["accounts"] = arr;
@@ -1698,11 +1525,9 @@ namespace OSClipboard {
 
 inline void copyPaths(const QStringList& paths, bool cut = false) {
     QList<QUrl> urls;
-    for (const QString& path : paths) {
-        QFileInfo info(path);
-        if (info.exists()) {
-            urls.append(QUrl::fromLocalFile(info.absoluteFilePath()));
-        }
+    for (const QString& p : paths) {
+        QFileInfo fi(p);
+        if (fi.exists()) urls.append(QUrl::fromLocalFile(fi.absoluteFilePath()));
     }
     if (urls.isEmpty()) return;
     auto* mime = new QMimeData();
@@ -1731,8 +1556,8 @@ inline bool isCut() {
 
 inline QString uniqueDestPath(const QString& destDir, const QString& fileName) {
     QDir dir(destDir);
-    QString candidate = dir.filePath(fileName);
-    if (!QFileInfo::exists(candidate)) return candidate;
+    QString cand = dir.filePath(fileName);
+    if (!QFileInfo::exists(cand)) return cand;
 
     QFileInfo fi(fileName);
     QString base = fi.completeBaseName();
@@ -1740,80 +1565,69 @@ inline QString uniqueDestPath(const QString& destDir, const QString& fileName) {
     if (base.isEmpty()) { base = fileName; ext.clear(); }
 
     for (int n = 1; n < 1000; ++n) {
-        QString suffix = (n == 1) ? " (copy)" : QString(" (copy %1)").arg(n);
-        QString nextName = ext.isEmpty() ? (base + suffix) : (base + suffix + "." + ext);
-        candidate = dir.filePath(nextName);
-        if (!QFileInfo::exists(candidate)) return candidate;
+        QString suf = (n == 1) ? " (copy)" : QString(" (copy %1)").arg(n);
+        QString name = ext.isEmpty() ? (base + suf) : (base + suf + "." + ext);
+        cand = dir.filePath(name);
+        if (!QFileInfo::exists(cand)) return cand;
     }
     return dir.filePath(fileName + "_copy");
 }
 
-inline bool copyRecursively(const QString& srcPath, const QString& dstPath) {
-    QFileInfo srcInfo(srcPath);
-    if (srcInfo.isDir()) {
-        QDir dstDir(dstPath);
-        if (!dstDir.exists() && !QDir().mkpath(dstPath)) return false;
-        QDir srcDir(srcPath);
-        QFileInfoList entries = srcDir.entryInfoList(
-            QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
-        for (const QFileInfo& entry : entries) {
-            if (!copyRecursively(entry.absoluteFilePath(), dstDir.filePath(entry.fileName()))) {
-                return false;
-            }
-        }
-        return true;
+inline bool copyRecursively(const QString& src, const QString& dst) {
+    QFileInfo si(src);
+    if (!si.isDir()) return QFile::copy(src, dst);
+    QDir dd(dst);
+    if (!dd.exists() && !QDir().mkpath(dst)) return false;
+    QDir sd(src);
+    for (const QFileInfo& e : sd.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+        if (!copyRecursively(e.absoluteFilePath(), dd.filePath(e.fileName()))) return false;
     }
-    return QFile::copy(srcPath, dstPath);
+    return true;
 }
 
-inline int pasteInto(const QString& destDir, bool sandboxMode, QString* errorOut = nullptr) {
-    QString cleanDest = QDir::cleanPath(QFileInfo(destDir).absoluteFilePath());
-    if (sandboxMode && !OSPath::isInsideSandbox(cleanDest)) {
-        if (errorOut) *errorOut = "Cannot paste outside ~/TOS_Space while Sandbox Mode is enabled.";
+inline int pasteInto(const QString& destDir, bool sandboxMode, QString* errOut = nullptr) {
+    QString dstRoot = QDir::cleanPath(QFileInfo(destDir).absoluteFilePath());
+    if (sandboxMode && !OSPath::isInsideSandbox(dstRoot)) {
+        if (errOut) *errOut = "Cannot paste outside sandbox.";
         return 0;
     }
-
     const QMimeData* mime = QApplication::clipboard()->mimeData();
     if (!mime || !mime->hasUrls()) return 0;
 
     bool cut = (mime->data("application/x-tos-cut") == "1");
-    int pasted = 0;
+    int count = 0;
 
     for (const QUrl& u : mime->urls()) {
         if (!u.isLocalFile()) continue;
         QString src = QDir::cleanPath(u.toLocalFile());
-        QFileInfo srcInfo(src);
-        if (!srcInfo.exists()) continue;
+        QFileInfo si(src);
+        if (!si.exists()) continue;
 
-        if (srcInfo.isDir() && (cleanDest == src || cleanDest.startsWith(src + "/"))) {
-            if (errorOut) *errorOut = "Cannot paste a folder inside itself.";
+        if (si.isDir() && (dstRoot == src || dstRoot.startsWith(src + "/"))) {
+            if (errOut) *errOut = "Cannot paste a folder into itself.";
             continue;
         }
 
-        QString dst = uniqueDestPath(cleanDest, srcInfo.fileName());
+        QString dst = uniqueDestPath(dstRoot, si.fileName());
         if (cut) {
             if (QFile::rename(src, dst)) {
-                ++pasted;
+                ++count;
             } else if (copyRecursively(src, dst)) {
-                if (srcInfo.isDir()) QDir(src).removeRecursively();
+                if (si.isDir()) QDir(src).removeRecursively();
                 else QFile::remove(src);
-                ++pasted;
-            } else if (errorOut) {
-                *errorOut = "Failed to move '" + srcInfo.fileName() + "'.";
+                ++count;
+            } else if (errOut) {
+                *errOut = "Failed to move '" + sanitizeSingleLine(si.fileName(), 48) + "'.";
             }
-        } else {
-            if (copyRecursively(src, dst)) {
-                ++pasted;
-            } else if (errorOut) {
-                *errorOut = "Failed to copy '" + srcInfo.fileName() + "'.";
-            }
+        } else if (copyRecursively(src, dst)) {
+            ++count;
+        } else if (errOut) {
+            *errOut = "Failed to copy '" + sanitizeSingleLine(si.fileName(), 48) + "'.";
         }
     }
 
-    if (cut && pasted > 0) {
-        QApplication::clipboard()->clear();
-    }
-    return pasted;
+    if (cut && count > 0) QApplication::clipboard()->clear();
+    return count;
 }
 
 }
@@ -1823,8 +1637,7 @@ inline QIcon makeDialogNavIcon(const QString& kind, const QColor& fg) {
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
-    QPen pen(fg, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-    p.setPen(pen);
+    p.setPen(QPen(fg, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 
     if (kind == "back") {
         p.drawLine(QPointF(12.5, 8.0), QPointF(3.5, 8.0));
@@ -1865,11 +1678,11 @@ inline QIcon makeDialogNavIcon(const QString& kind, const QColor& fg) {
 inline QLayout* findLayoutContainingWidget(QLayout* root, QWidget* target) {
     if (!root || !target) return nullptr;
     for (int i = 0; i < root->count(); ++i) {
-        QLayoutItem* item = root->itemAt(i);
-        if (!item) continue;
-        if (item->widget() == target) return root;
-        if (QLayout* child = item->layout()) {
-            if (QLayout* found = findLayoutContainingWidget(child, target)) return found;
+        QLayoutItem* it = root->itemAt(i);
+        if (!it) continue;
+        if (it->widget() == target) return root;
+        if (QLayout* ch = it->layout()) {
+            if (QLayout* hit = findLayoutContainingWidget(ch, target)) return hit;
         }
     }
     return nullptr;
@@ -1877,115 +1690,106 @@ inline QLayout* findLayoutContainingWidget(QLayout* root, QWidget* target) {
 
 inline void applyFileDialogSandbox(QFileDialog* dlg, bool sandboxMode) {
     if (!dlg || !sandboxMode) return;
-    QString sbRoot = OSPath::sandboxRoot();
+    QString sb = OSPath::sandboxRoot();
 
-    QList<QUrl> sbUrls;
-    sbUrls << QUrl::fromLocalFile(sbRoot);
+    QList<QUrl> urls;
+    urls << QUrl::fromLocalFile(sb);
     for (const QString& sub : QStringList{"Desktop", "Documents", "Downloads", "Apps"}) {
-        QString p = QDir(sbRoot).filePath(sub);
+        QString p = QDir(sb).filePath(sub);
         QDir().mkpath(p);
-        sbUrls << QUrl::fromLocalFile(p);
+        urls << QUrl::fromLocalFile(p);
     }
-    dlg->setSidebarUrls(sbUrls);
+    dlg->setSidebarUrls(urls);
 
-    auto toTosLookInLabel = [sbRoot](const QString& realPath) -> QString {
+    auto toLabel = [sb](const QString& realPath) -> QString {
         QString clean = QDir::cleanPath(QFileInfo(realPath).absoluteFilePath());
-        if (clean == sbRoot) return "/tos_space";
-        if (clean.startsWith(sbRoot + "/")) return "/tos_space" + clean.mid(sbRoot.length());
+        if (clean == sb) return "/tos_space";
+        if (clean.startsWith(sb + "/")) return "/tos_space" + clean.mid(sb.length());
         return "/tos_space";
     };
 
-    QComboBox* tosLookIn = dlg->findChild<QComboBox*>("tosLookInCombo");
-    if (!tosLookIn) {
-        if (auto* origLookIn = dlg->findChild<QComboBox*>("lookInCombo")) {
-            QLayout* parentLay = findLayoutContainingWidget(dlg->layout(), origLookIn);
-            if (auto* box = qobject_cast<QBoxLayout*>(parentLay)) {
-                int idx = box->indexOf(origLookIn);
+    QComboBox* combo = dlg->findChild<QComboBox*>("tosLookInCombo");
+    if (!combo) {
+        if (auto* orig = dlg->findChild<QComboBox*>("lookInCombo")) {
+            QLayout* lay = findLayoutContainingWidget(dlg->layout(), orig);
+            if (auto* box = qobject_cast<QBoxLayout*>(lay)) {
+                int idx = box->indexOf(orig);
                 if (idx >= 0) {
-                    origLookIn->hide();
-                    tosLookIn = new QComboBox(dlg);
-                    tosLookIn->setObjectName("tosLookInCombo");
-                    tosLookIn->setSizePolicy(origLookIn->sizePolicy());
-                    box->insertWidget(idx, tosLookIn, 1);
+                    orig->hide();
+                    combo = new QComboBox(dlg);
+                    combo->setObjectName("tosLookInCombo");
+                    combo->setSizePolicy(orig->sizePolicy());
+                    box->insertWidget(idx, combo, 1);
                 }
-            } else if (auto* grid = qobject_cast<QGridLayout*>(parentLay)) {
-                int idx = grid->indexOf(origLookIn);
+            } else if (auto* grid = qobject_cast<QGridLayout*>(lay)) {
+                int idx = grid->indexOf(orig);
                 if (idx >= 0) {
-                    int row = 0, col = 0, rSpan = 1, cSpan = 1;
-                    grid->getItemPosition(idx, &row, &col, &rSpan, &cSpan);
-                    origLookIn->hide();
-                    tosLookIn = new QComboBox(dlg);
-                    tosLookIn->setObjectName("tosLookInCombo");
-                    tosLookIn->setSizePolicy(origLookIn->sizePolicy());
-                    grid->addWidget(tosLookIn, row, col, rSpan, cSpan);
+                    int r = 0, c = 0, rs = 1, cs = 1;
+                    grid->getItemPosition(idx, &r, &c, &rs, &cs);
+                    orig->hide();
+                    combo = new QComboBox(dlg);
+                    combo->setObjectName("tosLookInCombo");
+                    combo->setSizePolicy(orig->sizePolicy());
+                    grid->addWidget(combo, r, c, rs, cs);
                 }
             }
-            if (tosLookIn) {
-                QObject::connect(tosLookIn, QOverload<int>::of(&QComboBox::activated), dlg,
-                                 [dlg, tosLookIn, sbRoot](int i) {
-                    QString target = tosLookIn->itemData(i).toString();
-                    if (!target.isEmpty() && OSPath::isInsideSandbox(target)) {
-                        dlg->setDirectory(target);
-                    } else {
-                        dlg->setDirectory(sbRoot);
-                    }
+            if (combo) {
+                QObject::connect(combo, QOverload<int>::of(&QComboBox::activated), dlg,
+                                 [dlg, combo, sb](int i) {
+                    QString tgt = combo->itemData(i).toString();
+                    dlg->setDirectory((!tgt.isEmpty() && OSPath::isInsideSandbox(tgt)) ? tgt : sb);
                 });
             }
         }
     }
 
-    auto syncSandboxUi = [dlg, sbRoot, tosLookIn, toTosLookInLabel](const QString& dirPath) {
+    auto syncUi = [dlg, sb, combo, toLabel](const QString& dirPath) {
         QString clean = QDir::cleanPath(QFileInfo(dirPath).absoluteFilePath());
-        if (!OSPath::isInsideSandbox(clean)) clean = sbRoot;
-
-        if (auto* upBtn = dlg->findChild<QToolButton*>("toParentButton")) {
-            upBtn->setEnabled(clean != sbRoot && clean.startsWith(sbRoot + "/"));
+        if (!OSPath::isInsideSandbox(clean)) clean = sb;
+        if (auto* up = dlg->findChild<QToolButton*>("toParentButton")) {
+            up->setEnabled(clean != sb && clean.startsWith(sb + "/"));
         }
+        if (!combo) return;
 
-        if (tosLookIn) {
-            tosLookIn->blockSignals(true);
-            tosLookIn->clear();
-
-            QStringList paths;
-            paths << sbRoot;
-            if (clean != sbRoot && clean.startsWith(sbRoot + "/")) {
-                QString rel = clean.mid(sbRoot.length() + 1);
-                QString acc = sbRoot;
-                for (const QString& part : rel.split('/', Qt::SkipEmptyParts)) {
-                    acc = QDir(acc).filePath(part);
-                    if (!paths.contains(acc)) paths << acc;
-                }
+        combo->blockSignals(true);
+        combo->clear();
+        QStringList paths;
+        paths << sb;
+        if (clean != sb && clean.startsWith(sb + "/")) {
+            QString acc = sb;
+            for (const QString& part : clean.mid(sb.length() + 1).split('/', Qt::SkipEmptyParts)) {
+                acc = QDir(acc).filePath(part);
+                if (!paths.contains(acc)) paths << acc;
             }
-            for (const QString& sub : QStringList{"Desktop", "Documents", "Downloads", "Apps"}) {
-                QString p = QDir::cleanPath(QDir(sbRoot).filePath(sub));
-                if (!paths.contains(p)) paths << p;
-            }
-
-            int activeIdx = 0;
-            for (int i = 0; i < paths.size(); ++i) {
-                tosLookIn->addItem(toTosLookInLabel(paths[i]), paths[i]);
-                if (paths[i] == clean) activeIdx = i;
-            }
-            tosLookIn->setCurrentIndex(activeIdx);
-            tosLookIn->blockSignals(false);
         }
+        for (const QString& sub : QStringList{"Desktop", "Documents", "Downloads", "Apps"}) {
+            QString p = QDir::cleanPath(QDir(sb).filePath(sub));
+            if (!paths.contains(p)) paths << p;
+        }
+        int active = 0;
+        for (int i = 0; i < paths.size(); ++i) {
+            combo->addItem(toLabel(paths[i]), paths[i]);
+            if (paths[i] == clean) active = i;
+        }
+        combo->setCurrentIndex(active);
+        combo->blockSignals(false);
     };
 
-    QString curDir = QDir::cleanPath(dlg->directory().absolutePath());
-    if (!OSPath::isInsideSandbox(curDir)) {
-        dlg->setDirectory(sbRoot);
-        curDir = sbRoot;
+    QString cur = QDir::cleanPath(dlg->directory().absolutePath());
+    if (!OSPath::isInsideSandbox(cur)) {
+        dlg->setDirectory(sb);
+        cur = sb;
     }
-    syncSandboxUi(curDir);
+    syncUi(cur);
 
     if (!dlg->property("tos_sandbox_bound").toBool()) {
         dlg->setProperty("tos_sandbox_bound", true);
-        QObject::connect(dlg, &QFileDialog::directoryEntered, dlg, [dlg, sbRoot, syncSandboxUi](const QString& dir) {
+        QObject::connect(dlg, &QFileDialog::directoryEntered, dlg, [dlg, sb, syncUi](const QString& dir) {
             if (!OSPath::isInsideSandbox(dir)) {
-                dlg->setDirectory(sbRoot);
-                syncSandboxUi(sbRoot);
+                dlg->setDirectory(sb);
+                syncUi(sb);
             } else {
-                syncSandboxUi(dir);
+                syncUi(dir);
             }
         });
     }
@@ -1996,36 +1800,30 @@ inline void fixFileDialog(QFileDialog* dlg, bool darkMode) {
     dlg->setAutoFillBackground(true);
     QColor fg = darkMode ? QColor("#f4f4f5") : QColor("#18181b");
     QString bg = darkMode ? "#2d2d36" : "#f0f0f3";
-    QString border = darkMode ? "#3f3f46" : "#d4d4d8";
-    QString hoverBg = darkMode ? "#3b3b46" : "#e4e4e7";
-    QString btnCss = QString(
+    QString bd = darkMode ? "#3f3f46" : "#d4d4d8";
+    QString hv = darkMode ? "#3b3b46" : "#e4e4e7";
+    QString css = QString(
         "QToolButton { background-color: %1; border: 1px solid %2; border-radius: 5px; padding: 3px; }"
-        "QToolButton:hover { background-color: %3; }")
-        .arg(bg, border, hoverBg);
+        "QToolButton:hover { background-color: %3; }").arg(bg, bd, hv);
 
-    const QList<QPair<QString, QString>> btnIcons = {
-        {"backButton",      "back"},
-        {"forwardButton",   "forward"},
-        {"toParentButton",  "up"},
-        {"newFolderButton", "newfolder"},
-        {"listModeButton",  "list"},
-        {"detailModeButton","detail"}
+    const QList<QPair<QString, QString>> btns = {
+        {"backButton", "back"}, {"forwardButton", "forward"},
+        {"toParentButton", "up"}, {"newFolderButton", "newfolder"},
+        {"listModeButton", "list"}, {"detailModeButton", "detail"}
     };
-
-    for (const auto& pair : btnIcons) {
+    for (const auto& pair : btns) {
         if (auto* tb = dlg->findChild<QToolButton*>(pair.first)) {
             tb->setIcon(makeDialogNavIcon(pair.second, fg));
             tb->setIconSize(QSize(15, 15));
             tb->setFixedSize(28, 26);
-            tb->setStyleSheet(btnCss);
+            tb->setStyleSheet(css);
         }
     }
 }
 
 inline QRect resolveDialogScreenBounds(QDialog* dlg) {
     QScreen* scr = (dlg && dlg->screen()) ? dlg->screen() : QGuiApplication::primaryScreen();
-    if (scr) return scr->availableGeometry();
-    return QRect(0, 0, 1280, 720);
+    return scr ? scr->availableGeometry() : QRect(0, 0, 1280, 720);
 }
 
 inline QWidget* findMainDesktopWindow(QDialog* exclude = nullptr) {
@@ -2036,6 +1834,57 @@ inline QWidget* findMainDesktopWindow(QDialog* exclude = nullptr) {
     return nullptr;
 }
 
+inline void hardenPopupDialog(QDialog* dlg) {
+    if (!dlg || dlg->property("tos_hardened").toBool()) return;
+    dlg->setProperty("tos_hardened", true);
+
+    QRect scr = resolveDialogScreenBounds(dlg);
+    int capW = qBound(260, qMin(500, scr.width() - 48), scr.width());
+    int capH = qBound(140, qMin(300, scr.height() - 64), scr.height());
+
+    if (!dlg->windowTitle().isEmpty()) {
+        dlg->setWindowTitle(sanitizeSingleLine(dlg->windowTitle(), 64));
+    }
+
+    if (auto* mb = qobject_cast<QMessageBox*>(dlg)) {
+        mb->setTextFormat(Qt::PlainText);
+        mb->setText(clampDialogText(mb->text()));
+        if (!mb->informativeText().isEmpty()) {
+            mb->setInformativeText(clampDialogText(mb->informativeText(), 220, 4, 48));
+        }
+        if (auto* lbl = mb->findChild<QLabel*>("qt_msgbox_label")) {
+            lbl->setTextFormat(Qt::PlainText);
+            lbl->setWordWrap(true);
+            lbl->setMaximumWidth(qMax(160, capW - 108));
+            lbl->setMaximumHeight(qMax(60, capH - 96));
+            lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        }
+        if (auto* info = mb->findChild<QLabel*>("qt_msgbox_informativelabel")) {
+            info->setTextFormat(Qt::PlainText);
+            info->setWordWrap(true);
+            info->setMaximumWidth(qMax(160, capW - 108));
+            info->setMaximumHeight(80);
+        }
+        if ((mb->standardButtons() & QMessageBox::No) && !mb->defaultButton()) {
+            mb->setDefaultButton(QMessageBox::No);
+        } else if ((mb->standardButtons() & QMessageBox::Cancel) && !mb->defaultButton()) {
+            mb->setDefaultButton(QMessageBox::Cancel);
+        }
+        mb->setMaximumSize(capW, capH);
+        mb->adjustSize();
+    } else if (auto* id = qobject_cast<QInputDialog*>(dlg)) {
+        for (auto* lbl : id->findChildren<QLabel*>()) {
+            lbl->setTextFormat(Qt::PlainText);
+            lbl->setWordWrap(true);
+            lbl->setText(clampDialogText(lbl->text(), 220, 4, 48));
+            lbl->setMaximumWidth(qMax(160, capW - 48));
+            lbl->setMaximumHeight(120);
+        }
+        id->setMaximumSize(capW, capH);
+        id->adjustSize();
+    }
+}
+
 inline void centerAndClampDialog(QDialog* dlg) {
     if (!dlg) return;
     QRect scr = resolveDialogScreenBounds(dlg);
@@ -2043,8 +1892,8 @@ inline void centerAndClampDialog(QDialog* dlg) {
 
     QWidget* anchor = nullptr;
     if (dlg->parentWidget()) {
-        QWidget* pWin = dlg->parentWidget()->window();
-        if (pWin && pWin != dlg && pWin->isVisible()) anchor = pWin;
+        QWidget* pw = dlg->parentWidget()->window();
+        if (pw && pw != dlg && pw->isVisible()) anchor = pw;
     }
     if (!anchor) anchor = findMainDesktopWindow(dlg);
     if (anchor) ref = anchor->frameGeometry();
@@ -2078,44 +1927,38 @@ protected:
     bool eventFilter(QObject* obj, QEvent* ev) override {
         if (ev->type() == QEvent::Show) {
             if (auto* fd = qobject_cast<QFileDialog*>(obj)) {
-                bool darkMode = qApp->palette().color(QPalette::Window).lightness() < 128;
-                fixFileDialog(fd, darkMode);
+                bool dark = qApp->palette().color(QPalette::Window).lightness() < 128;
+                fixFileDialog(fd, dark);
                 applyFileDialogSandbox(fd, OSPath::globalSandboxMode());
             }
-            if (auto* shownDlg = qobject_cast<QDialog*>(obj)) {
-                centerAndClampDialog(shownDlg);
-                QPointer<QDialog> safeDlg(shownDlg);
-                QTimer::singleShot(0, shownDlg, [safeDlg]() {
-                    if (safeDlg && safeDlg->isVisible()) {
-                        centerAndClampDialog(safeDlg);
-                    }
-                });
+            if (auto* dlg = qobject_cast<QDialog*>(obj)) {
+                hardenPopupDialog(dlg);
+                centerAndClampDialog(dlg);
             }
-        } else if (ev->type() == QEvent::Hide) {
-            if (auto* hiddenDlg = qobject_cast<QDialog*>(obj)) {
-                if (m_activeDlg == hiddenDlg) m_activeDlg = nullptr;
-                if (QWidget* mainWin = findMainDesktopWindow(hiddenDlg)) {
-                    mainWin->activateWindow();
-                }
+            return false;
+        }
+        if (ev->type() == QEvent::Hide) {
+            if (auto* dlg = qobject_cast<QDialog*>(obj)) {
+                if (m_activeDlg == dlg) m_activeDlg = nullptr;
+                if (QWidget* mw = findMainDesktopWindow(dlg)) mw->activateWindow();
             }
+            return false;
         }
 
         auto* w = qobject_cast<QWidget*>(obj);
         if (!w) return false;
-
         QDialog* dlg = qobject_cast<QDialog*>(w->window());
         if (!dlg) return false;
 
-        bool isDraggableArea = (w == dlg) ||
-                               (qobject_cast<QLabel*>(w) != nullptr) ||
-                               (qobject_cast<QFrame*>(w) != nullptr && !w->inherits("QAbstractScrollArea"));
+        bool canDrag = (w == dlg) ||
+                       (qobject_cast<QLabel*>(w) != nullptr) ||
+                       (qobject_cast<QFrame*>(w) != nullptr && !w->inherits("QAbstractScrollArea"));
 
         if (ev->type() == QEvent::MouseButtonPress) {
             auto* me = static_cast<QMouseEvent*>(ev);
-            if (me->button() == Qt::LeftButton && isDraggableArea) {
+            if (me->button() == Qt::LeftButton && canDrag) {
                 m_activeDlg = dlg;
                 m_dragOffset = me->globalPosition().toPoint() - dlg->frameGeometry().topLeft();
-                return false;
             }
         } else if (ev->type() == QEvent::MouseMove) {
             auto* me = static_cast<QMouseEvent*>(ev);
@@ -2130,9 +1973,7 @@ protected:
                 return true;
             }
         } else if (ev->type() == QEvent::MouseButtonRelease) {
-            if (m_activeDlg == dlg) {
-                m_activeDlg = nullptr;
-            }
+            if (m_activeDlg == dlg) m_activeDlg = nullptr;
         }
         return false;
     }
@@ -2142,20 +1983,20 @@ private:
     QPoint m_dragOffset;
 };
 
-inline QString buildGlobalDialogStyle(const OSTheme& theme) {
-    OSPath::globalSandboxMode() = theme.sandboxMode;
-    QString bg      = theme.darkMode ? "#18181c" : "#ffffff";
-    QString surface = theme.darkMode ? "#24242b" : "#f4f4f5";
-    QString alt     = theme.darkMode ? "#1f1f26" : "#fafafa";
-    QString fg      = theme.darkMode ? "#f4f4f5" : "#18181b";
-    QString border  = theme.darkMode ? "#3f3f46" : "#d4d4d8";
-    QString toolBg  = theme.darkMode ? "#2d2d36" : "#f0f0f3";
-    QString accent  = theme.effectiveAccent();
-    QString accFg   = theme.accentButtonText();
+inline QString buildGlobalDialogStyle(const OSTheme& t) {
+    OSPath::globalSandboxMode() = t.sandboxMode;
+    QString bg      = t.darkMode ? "#18181d" : "#ffffff";
+    QString surface = t.darkMode ? "#23232a" : "#f4f4f6";
+    QString alt     = t.darkMode ? "#1e1e24" : "#fafafa";
+    QString fg      = t.textPrimary();
+    QString bd      = t.darkMode ? "#3f3f46" : "#d4d4dc";
+    QString toolBg  = t.darkMode ? "#2d2d36" : "#efeff2";
+    QString acc     = t.effectiveAccent();
+    QString accFg   = t.accentButtonText();
 
     QString fontCss;
-    if (!theme.fontFamily.trimmed().isEmpty()) {
-        QString fam = theme.fontFamily;
+    if (!t.fontFamily.trimmed().isEmpty()) {
+        QString fam = t.fontFamily;
         fam.replace("'", "");
         fontCss = QString("QWidget { font-family: '%1'; }").arg(fam);
     }
@@ -2181,18 +2022,18 @@ inline QString buildGlobalDialogStyle(const OSTheme& theme) {
         "background-color: %6; color: %4; border: 1px solid %5; border-radius: 5px; padding: 3px; }"
         "QFileDialog QToolButton:hover, QDialog QToolButton:hover { background-color: %7; color: %8; border-color: %7; }"
         "QDialog QWidget#qt_msgbox_buttonbox, QDialogButtonBox { background: transparent; }")
-        .arg(bg, surface, alt, fg, border, toolBg, accent, accFg);
+        .arg(bg, surface, alt, fg, bd, toolBg, acc, accFg);
 }
 
 inline QString pickOpenFile(const OSTheme& theme, const QString& title,
                             const QString& startDir, const QString& filter) {
     OSPath::globalSandboxMode() = theme.sandboxMode;
-    QString effectiveStart = startDir;
-    if (theme.sandboxMode && (effectiveStart.isEmpty() || !OSPath::isInsideSandbox(effectiveStart))) {
-        effectiveStart = OSPath::sandboxRoot();
+    QString dir = startDir;
+    if (theme.sandboxMode && (dir.isEmpty() || !OSPath::isInsideSandbox(dir))) {
+        dir = OSPath::sandboxRoot();
     }
 
-    QFileDialog dlg(QApplication::activeWindow(), title, effectiveStart, filter);
+    QFileDialog dlg(QApplication::activeWindow(), title, dir, filter);
     dlg.setFileMode(QFileDialog::ExistingFile);
     dlg.setOption(QFileDialog::DontUseNativeDialog, true);
     dlg.setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);

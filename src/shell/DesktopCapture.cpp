@@ -10,8 +10,8 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QScreen>
-#include <QTimer>
 #include <QStandardPaths>
+#include <QTimer>
 
 void DesktopShell::showCaptureToast(const QPixmap& thumb, const QString& title, const QString& filePath) {
     if (!m_shotToast || !m_desktop) return;
@@ -22,28 +22,26 @@ void DesktopShell::showCaptureToast(const QPixmap& thumb, const QString& title, 
     } else {
         m_shotThumb->hide();
     }
-    m_shotTitle->setText(title);
-    m_shotSub->setText(QFileInfo(filePath).fileName());
+    m_shotTitle->setText(sanitizeSingleLine(title, 48));
+    QString sub = QFileInfo::exists(filePath) ? QFileInfo(filePath).fileName() : filePath;
+    m_shotSub->setText(sanitizeSingleLine(sub, 64));
+    m_shotOpenBtn->setVisible(QFileInfo::exists(filePath));
     m_shotToast->adjustSize();
 
-    int targetX = m_desktop->width() - m_shotToast->width() - 14;
-    int targetY = m_desktop->height() - currentTaskbarH() - m_shotToast->height() - 12;
-    m_shotToast->move(targetX, targetY + 18);
+    int tx = m_desktop->width() - m_shotToast->width() - 14;
+    int ty = m_desktop->height() - currentTaskbarH() - m_shotToast->height() - 12;
+    m_shotToast->move(tx, ty + 18);
     m_shotToast->show();
     m_shotToast->raise();
     updateEmbeddedX11Masks(false);
 
     auto* anim = new QPropertyAnimation(m_shotToast, "pos", this);
-    anim->setDuration(180);
-    anim->setStartValue(QPoint(targetX, targetY + 18));
-    anim->setEndValue(QPoint(targetX, targetY));
+    anim->setDuration(170);
+    anim->setStartValue(QPoint(tx, ty + 18));
+    anim->setEndValue(QPoint(tx, ty));
     anim->setEasingCurve(QEasingCurve::OutQuint);
-    connect(anim, &QPropertyAnimation::valueChanged, this, [this]() {
-        scheduleEmbeddedX11Masks(false);
-    });
-    connect(anim, &QPropertyAnimation::finished, this, [this]() {
-        updateEmbeddedX11Masks(false);
-    });
+    connect(anim, &QPropertyAnimation::valueChanged, this, [this]() { scheduleEmbeddedX11Masks(false); });
+    connect(anim, &QPropertyAnimation::finished, this, [this]() { updateEmbeddedX11Masks(false); });
     anim->start(QAbstractAnimation::DeleteWhenStopped);
 
     if (m_shotToastTimer) m_shotToastTimer->start(3200);
@@ -97,28 +95,11 @@ void DesktopShell::dismissSharePrompt(bool accepted) {
     m_pendingShareDecision = nullptr;
 
     if (m_sharePrompt && m_sharePrompt->isVisible()) {
-        if (m_sharePromptAnim) { m_sharePromptAnim->stop(); m_sharePromptAnim->deleteLater(); }
-        int targetX = (m_desktop->width() - m_sharePrompt->width()) / 2;
-        int ms = m_theme.animMs(135);
-        if (ms <= 0) {
-            m_sharePrompt->hide();
-            updateEmbeddedX11Masks(false);
-        } else {
-            auto* anim = new QPropertyAnimation(m_sharePrompt, "pos", this);
-            anim->setDuration(ms);
-            anim->setStartValue(m_sharePrompt->pos());
-            anim->setEndValue(QPoint(targetX, -m_sharePrompt->height() - 10));
-            anim->setEasingCurve(QEasingCurve::InCubic);
-            connect(anim, &QPropertyAnimation::valueChanged, this, [this]() {
-                scheduleEmbeddedX11Masks(false);
-            });
-            connect(anim, &QPropertyAnimation::finished, this, [this]() {
-                if (m_sharePrompt) m_sharePrompt->hide();
-                updateEmbeddedX11Masks(false);
-            });
-            m_sharePromptAnim = anim;
-            anim->start(QAbstractAnimation::DeleteWhenStopped);
-        }
+        int tx = (m_desktop->width() - m_sharePrompt->width()) / 2;
+        slideWidget(m_sharePrompt, m_sharePrompt->pos(), QPoint(tx, -m_sharePrompt->height() - 10),
+                    m_theme.animMs(135), QEasingCurve::InCubic, m_sharePromptAnim, [this]() {
+            if (m_sharePrompt) m_sharePrompt->hide();
+        });
     }
     if (cb) cb(accepted);
 }
@@ -134,19 +115,22 @@ void DesktopShell::showShareRequestBanner(const QString& host, std::function<voi
         prev(false);
     }
     m_pendingShareDecision = std::move(onDecision);
-    m_sharePromptTitle->setText(QString("%1 wants to share your T OS screen").arg(host.isEmpty() ? "This site" : host));
 
-    auto refreshThumb = [this]() {
+    QString safeHost = sanitizeSingleLine(host, 48);
+    m_sharePromptTitle->setText(QString("%1 wants to share your screen").arg(safeHost.isEmpty() ? "This site" : safeHost));
+
+    auto snapPreview = [this]() {
         if (!m_sharePromptImg) return;
         QPixmap snap = grabTosPreviewPixmap();
         if (!snap.isNull()) {
             m_sharePromptImg->setPixmap(snap.scaled(m_sharePromptImg->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
         }
     };
-    refreshThumb();
+    snapPreview();
+
     if (!m_sharePromptTimer) {
         m_sharePromptTimer = new QTimer(this);
-        m_sharePromptTimer->setInterval(180);
+        m_sharePromptTimer->setInterval(200);
         connect(m_sharePromptTimer, &QTimer::timeout, this, [this]() {
             if (!m_sharePrompt || !m_sharePrompt->isVisible()) { m_sharePromptTimer->stop(); return; }
             QPixmap snap = grabTosPreviewPixmap();
@@ -158,34 +142,11 @@ void DesktopShell::showShareRequestBanner(const QString& host, std::function<voi
     m_sharePromptTimer->start();
 
     m_sharePrompt->adjustSize();
-    int targetX = (m_desktop->width() - m_sharePrompt->width()) / 2;
-    int targetY = 14;
-    int ms = m_theme.animMs(190);
-
-    if (m_sharePromptAnim) { m_sharePromptAnim->stop(); m_sharePromptAnim->deleteLater(); }
-    m_sharePrompt->move(targetX, -m_sharePrompt->height() - 10);
+    int tx = (m_desktop->width() - m_sharePrompt->width()) / 2;
     m_sharePrompt->show();
     m_sharePrompt->raise();
-    updateEmbeddedX11Masks(false);
-
-    if (ms <= 0) {
-        m_sharePrompt->move(targetX, targetY);
-        updateEmbeddedX11Masks(false);
-        return;
-    }
-    auto* anim = new QPropertyAnimation(m_sharePrompt, "pos", this);
-    anim->setDuration(ms);
-    anim->setStartValue(QPoint(targetX, -m_sharePrompt->height() - 10));
-    anim->setEndValue(QPoint(targetX, targetY));
-    anim->setEasingCurve(QEasingCurve::OutQuint);
-    connect(anim, &QPropertyAnimation::valueChanged, this, [this]() {
-        scheduleEmbeddedX11Masks(false);
-    });
-    connect(anim, &QPropertyAnimation::finished, this, [this]() {
-        updateEmbeddedX11Masks(false);
-    });
-    m_sharePromptAnim = anim;
-    anim->start(QAbstractAnimation::DeleteWhenStopped);
+    slideWidget(m_sharePrompt, QPoint(tx, -m_sharePrompt->height() - 10), QPoint(tx, 14),
+                m_theme.animMs(185), QEasingCurve::OutQuint, m_sharePromptAnim);
 }
 
 void DesktopShell::setScreenShareOverlayActive(bool active, const QString& host) {
@@ -200,13 +161,14 @@ void DesktopShell::setScreenShareOverlayActive(bool active, const QString& host)
         return;
     }
 
+    QString clean = sanitizeSingleLine(host, 24);
     if (m_shareBtn) {
-        m_shareBtn->setText("LIVE · Share");
-        m_shareBtn->setToolTip(QString("Sharing T OS with %1 — click to show/hide floating bar").arg(host));
+        m_shareBtn->setText("LIVE");
+        m_shareBtn->setToolTip("Sharing screen with " + clean);
         m_shareBtn->show();
     }
     if (m_shareBar) {
-        m_shareBarLbl->setText("Sharing T OS · " + host.left(18));
+        m_shareBarLbl->setText("Sharing: " + clean);
         m_shareBar->adjustSize();
         if (!m_shareBar->isVisible() && !m_shareBarHidden) {
             int bx = (m_desktop->width() - m_shareBar->width()) / 2;
@@ -216,7 +178,7 @@ void DesktopShell::setScreenShareOverlayActive(bool active, const QString& host)
         }
     }
     if (m_shareNotif) {
-        m_shareNotifTitle->setText("Sharing · " + host.left(16));
+        m_shareNotifTitle->setText("Sharing: " + clean.left(16));
         if (!m_shareNotifUserHidden) {
             m_shareNotif->show();
             positionShareOverlays();
@@ -238,21 +200,18 @@ void DesktopShell::takeDesktopScreenshot() {
     if (m_shotToast && m_shotToast->isVisible()) m_shotToast->hide();
     updateEmbeddedX11Masks(false);
 
-    QTimer::singleShot(180, this, [this]() {
+    QTimer::singleShot(160, this, [this]() {
         m_capturePending = false;
         QPixmap shot = grabTosPreviewPixmap();
         if (shot.isNull()) return;
-        QString fileName = "screenshot_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".png";
-        QString dest = QDir(activeDesktopDir()).filePath(fileName);
-
-        if (m_shotFlash && m_desktop) {
-            m_shotFlash->trigger(m_desktop->rect(), shot, m_desktop->rect());
-        }
+        QString dest = QDir(activeDesktopDir()).filePath(
+            "screenshot_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".png");
+        if (m_shotFlash && m_desktop) m_shotFlash->trigger(m_desktop->rect(), shot, m_desktop->rect());
         QApplication::clipboard()->setPixmap(shot);
         if (shot.save(dest, "PNG")) {
             rebuildDesktopIcons();
-            QTimer::singleShot(250, this, [this, shot, dest]() {
-                showCaptureToast(shot, "Screenshot Saved & Copied", dest);
+            QTimer::singleShot(240, this, [this, shot, dest]() {
+                showCaptureToast(shot, "Screenshot Saved", dest);
             });
         }
     });
@@ -271,11 +230,10 @@ void DesktopShell::startRegionScreenshot() {
     if (m_shotToast && m_shotToast->isVisible()) m_shotToast->hide();
     updateEmbeddedX11Masks(false);
 
-    QTimer::singleShot(180, this, [this]() {
+    QTimer::singleShot(160, this, [this]() {
         m_capturePending = false;
         QPixmap frozen = grabTosPreviewPixmap();
-        if (frozen.isNull()) return;
-        m_snipOverlay->begin(frozen, rect(), QColor(m_theme.effectiveAccent()));
+        if (!frozen.isNull()) m_snipOverlay->begin(frozen, rect(), QColor(m_theme.effectiveAccent()));
     });
 }
 
@@ -286,7 +244,7 @@ void DesktopShell::updateRecordButtonStyle() {
         QString mmss = QString("%1:%2").arg(secs / 60, 2, 10, QChar('0')).arg(secs % 60, 2, 10, QChar('0'));
         m_recBtn->setText("STOP " + mmss);
         m_recBtn->setStyleSheet(QString(
-            "QPushButton { background: #dc2626; color: #ffffff; border: none; border-radius: 7px; "
+            "QPushButton { background: #dc2626; color: #ffffff; border: none; border-radius: 6px; "
             "padding: %1px %2px; font-size: %3px; font-weight: 700; }"
             "QPushButton:hover { background: #b91c1c; }")
             .arg(m_theme.scaled(5)).arg(m_theme.scaled(10)).arg(m_theme.scaledFont(11)));
@@ -296,7 +254,7 @@ void DesktopShell::updateRecordButtonStyle() {
     }
     if (m_shareBtn) {
         m_shareBtn->setStyleSheet(QString(
-            "QPushButton { background: #059669; color: #ffffff; border: none; border-radius: 7px; "
+            "QPushButton { background: #059669; color: #ffffff; border: none; border-radius: 6px; "
             "padding: %1px %2px; font-size: %3px; font-weight: 700; }"
             "QPushButton:hover { background: #dc2626; }")
             .arg(m_theme.scaled(5)).arg(m_theme.scaled(10)).arg(m_theme.scaledFont(11)));
@@ -322,11 +280,7 @@ QString DesktopShell::detectFfmpegEncoder(const QString& ffmpegBin) {
 bool DesktopShell::ffmpegSupportsX11Grab(const QString& ffmpegBin) {
     QProcess p;
     p.start(ffmpegBin, {"-hide_banner", "-devices"});
-    if (p.waitForFinished(1500)) {
-        QString out = QString::fromUtf8(p.readAllStandardOutput());
-        return out.contains("x11grab");
-    }
-    return false;
+    return p.waitForFinished(1500) && QString::fromUtf8(p.readAllStandardOutput()).contains("x11grab");
 }
 
 void DesktopShell::pushRecordingFrame() {
@@ -345,37 +299,33 @@ void DesktopShell::startScreenRecording() {
     closeStartMenu();
     if (m_recording) return;
 
-    QString ffmpegBin = QStandardPaths::findExecutable("ffmpeg");
-    if (ffmpegBin.isEmpty()) {
-        QMessageBox::warning(this, "Screen Recorder",
-            "FFmpeg is required for screen recording.\nInstall it with: pkg install ffmpeg (Termux) or sudo apt install ffmpeg (Linux)");
+    QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+    if (ffmpeg.isEmpty()) {
+        QMessageBox::warning(this, "Screen Recorder", "ffmpeg not found. Install ffmpeg first.");
         return;
     }
 
     int fps = qBound(15, m_recSettings.fps, 60);
-    QString fileName = "recording_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4";
-    m_recOutputPath = QDir(activeDesktopDir()).filePath(fileName);
+    m_recOutputPath = QDir(activeDesktopDir()).filePath(
+        "recording_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
     m_recErrLog.clear();
 
-    QString encoder = detectFfmpegEncoder(ffmpegBin);
-    bool isTermux = qEnvironmentVariableIsSet("TERMUX_VERSION");
-    bool useX11Grab = (!isTermux && m_recSettings.fullDisplay && ffmpegSupportsX11Grab(ffmpegBin));
+    QString enc = detectFfmpegEncoder(ffmpeg);
+    bool useX11 = (!qEnvironmentVariableIsSet("TERMUX_VERSION") && m_recSettings.fullDisplay && ffmpegSupportsX11Grab(ffmpeg));
+    m_recPipeMode = !useX11;
 
     QStringList args;
-    m_recPipeMode = !useX11Grab;
-
-    if (useX11Grab) {
+    if (useX11) {
         QScreen* scr = screen() ? screen() : QGuiApplication::primaryScreen();
-        QRect screenRect = scr ? scr->geometry() : QRect(0, 0, 1920, 1080);
-        int x = qMax(0, screenRect.x());
-        int y = qMax(0, screenRect.y());
-        int w = qMax(64, (screenRect.width() & ~1));
-        int h = qMax(64, (screenRect.height() & ~1));
-        if (x + w > screenRect.x() + screenRect.width()) w = qMax(64, ((screenRect.x() + screenRect.width() - x) & ~1));
-        if (y + h > screenRect.y() + screenRect.height()) h = qMax(64, ((screenRect.y() + screenRect.height() - y) & ~1));
+        QRect sr = scr ? scr->geometry() : QRect(0, 0, 1920, 1080);
+        int x = qMax(0, sr.x());
+        int y = qMax(0, sr.y());
+        int w = qMax(64, sr.width() & ~1);
+        int h = qMax(64, sr.height() & ~1);
+        if (x + w > sr.x() + sr.width()) w = qMax(64, (sr.x() + sr.width() - x) & ~1);
+        if (y + h > sr.y() + sr.height()) h = qMax(64, (sr.y() + sr.height() - y) & ~1);
 
-        QString displayEnv = qEnvironmentVariable("DISPLAY", ":0");
-        QString inputStr = QString("%1+%2,%3").arg(displayEnv).arg(x).arg(y);
+        QString disp = qEnvironmentVariable("DISPLAY", ":0");
         QString vf = (m_recSettings.scaleHeight > 0 && h > m_recSettings.scaleHeight)
             ? QString("scale=-2:%1:flags=fast_bilinear,format=yuv420p").arg(m_recSettings.scaleHeight)
             : "format=yuv420p";
@@ -386,7 +336,7 @@ void DesktopShell::startScreenRecording() {
             "-draw_mouse", m_recSettings.drawMouse ? "1" : "0",
             "-framerate", QString::number(fps),
             "-video_size", QString("%1x%2").arg(w).arg(h),
-            "-i", inputStr,
+            "-i", QString("%1+%2,%3").arg(disp).arg(x).arg(y),
             "-vf", vf
         };
     } else {
@@ -398,11 +348,9 @@ void DesktopShell::startScreenRecording() {
             h = qMax(64, sc.height() & ~1);
         }
         m_recFrameSize = QSize(w, h);
-
         args = {
             "-nostats", "-loglevel", "error", "-y",
-            "-f", "rawvideo",
-            "-pix_fmt", "bgra",
+            "-f", "rawvideo", "-pix_fmt", "bgra",
             "-s", QString("%1x%2").arg(w).arg(h),
             "-r", QString::number(fps),
             "-i", "pipe:0",
@@ -410,13 +358,9 @@ void DesktopShell::startScreenRecording() {
         };
     }
 
-    if (encoder == "libx264") {
-        args << "-c:v" << "libx264" << "-preset" << "ultrafast" << "-crf" << "24" << "-pix_fmt" << "yuv420p";
-    } else if (encoder == "libopenh264") {
-        args << "-c:v" << "libopenh264" << "-b:v" << "3M" << "-pix_fmt" << "yuv420p";
-    } else {
-        args << "-c:v" << "mpeg4" << "-q:v" << "5" << "-pix_fmt" << "yuv420p";
-    }
+    if (enc == "libx264") args << "-c:v" << "libx264" << "-preset" << "ultrafast" << "-crf" << "24" << "-pix_fmt" << "yuv420p";
+    else if (enc == "libopenh264") args << "-c:v" << "libopenh264" << "-b:v" << "3M" << "-pix_fmt" << "yuv420p";
+    else args << "-c:v" << "mpeg4" << "-q:v" << "5" << "-pix_fmt" << "yuv420p";
     args << "-movflags" << "+faststart" << m_recOutputPath;
 
     m_recProc = new QProcess(this);
@@ -424,14 +368,14 @@ void DesktopShell::startScreenRecording() {
     connect(m_recProc, &QProcess::readyReadStandardOutput, this, [this]() {
         if (!m_recProc) return;
         m_recErrLog += QString::fromUtf8(m_recProc->readAllStandardOutput());
-        if (m_recErrLog.size() > 1024) m_recErrLog = m_recErrLog.right(1024);
+        if (m_recErrLog.size() > 2048) m_recErrLog = m_recErrLog.right(2048);
     });
 
-    m_recProc->start(ffmpegBin, args);
+    m_recProc->start(ffmpeg, args);
     if (!m_recProc->waitForStarted(2500)) {
         m_recProc->deleteLater();
         m_recProc = nullptr;
-        QMessageBox::critical(this, "Screen Recorder", "Failed to start FFmpeg.");
+        QMessageBox::critical(this, "Screen Recorder", "Failed to start ffmpeg.");
         return;
     }
 
@@ -455,10 +399,7 @@ void DesktopShell::startScreenRecording() {
             if (!m_recProc || m_recProc->state() == QProcess::NotRunning) {
                 QString err = m_recErrLog.trimmed();
                 stopScreenRecording(false);
-                if (!err.isEmpty()) {
-                    QMessageBox::warning(this, "Screen Recorder Stopped",
-                        "FFmpeg stopped unexpectedly:\n" + err);
-                }
+                if (!err.isEmpty()) showTextWindow("Recorder Error", err, "REC", "#ef4444");
                 return;
             }
             updateRecordButtonStyle();
@@ -475,9 +416,7 @@ void DesktopShell::stopScreenRecording(bool notify) {
 
     if (m_recProc) {
         if (m_recProc->state() != QProcess::NotRunning) {
-            if (!m_recPipeMode) {
-                m_recProc->write("q\n");
-            }
+            if (!m_recPipeMode) m_recProc->write("q\n");
             m_recProc->closeWriteChannel();
             if (!m_recProc->waitForFinished(5000)) {
                 m_recProc->terminate();

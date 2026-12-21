@@ -2,10 +2,8 @@
 
 #include "Theme.hpp"
 #include <QEasingCurve>
-#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QIcon>
-#include <QParallelAnimationGroup>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QMoveEvent>
@@ -37,11 +35,17 @@ public:
         setFixedSize(16, 16);
     }
 
+    void setDarkMode(bool dark) {
+        m_dark = dark;
+        update();
+    }
+
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(QPen(QColor(161, 161, 170, 140), 1.3, Qt::SolidLine, Qt::RoundCap));
+        QColor col = m_dark ? QColor(161, 161, 170, 140) : QColor(82, 82, 91, 145);
+        p.setPen(QPen(col, 1.3, Qt::SolidLine, Qt::RoundCap));
         p.drawLine(6, 13, 13, 6);
         p.drawLine(10, 13, 13, 10);
     }
@@ -52,12 +56,16 @@ protected:
             e->accept();
         }
     }
+
     void mouseMoveEvent(QMouseEvent* e) override {
         if ((e->buttons() & Qt::LeftButton) && onDragMove) {
             onDragMove(e->globalPosition().toPoint());
             e->accept();
         }
     }
+
+private:
+    bool m_dark = true;
 };
 
 class TitleBar : public QFrame {
@@ -79,12 +87,14 @@ protected:
             e->accept();
         }
     }
+
     void mouseMoveEvent(QMouseEvent* e) override {
         if (m_dragging && (e->buttons() & Qt::LeftButton) && onDragMove) {
             onDragMove(e->globalPosition().toPoint());
             e->accept();
         }
     }
+
     void mouseReleaseEvent(QMouseEvent* e) override {
         if (m_dragging && e->button() == Qt::LeftButton) {
             m_dragging = false;
@@ -92,6 +102,7 @@ protected:
             e->accept();
         }
     }
+
     void mouseDoubleClickEvent(QMouseEvent* e) override {
         if (e->button() == Qt::LeftButton && onDoubleClick) {
             onDoubleClick();
@@ -135,9 +146,9 @@ public:
         m_rootLayout->setSpacing(0);
 
         m_titleBar = new TitleBar(this);
-        auto* tbLayout = new QHBoxLayout(m_titleBar);
-        tbLayout->setContentsMargins(10, 0, 5, 0);
-        tbLayout->setSpacing(8);
+        auto* tbLay = new QHBoxLayout(m_titleBar);
+        tbLay->setContentsMargins(10, 0, 5, 0);
+        tbLay->setSpacing(8);
 
         auto badge = appBadgeStyle(spec.id);
         m_badgeText = spec.icon.isEmpty() ? badge.first : spec.icon;
@@ -145,38 +156,39 @@ public:
         m_badgeLabel = new QLabel(m_titleBar);
         m_badgeLabel->setAlignment(Qt::AlignCenter);
         m_badgeLabel->setStyleSheet("background: transparent; border: none;");
-        tbLayout->addWidget(m_badgeLabel);
+        tbLay->addWidget(m_badgeLabel);
 
-        m_titleLabel = new QLabel(spec.name, m_titleBar);
-        tbLayout->addWidget(m_titleLabel, 1);
+        m_titleLabel = new QLabel(sanitizeSingleLine(spec.name, 80), m_titleBar);
+        m_titleLabel->setTextFormat(Qt::PlainText);
+        tbLay->addWidget(m_titleLabel, 1);
 
         auto makeBtn = [&](const QString& text, bool danger = false) {
-            auto* btn = new QPushButton(text, m_titleBar);
-            btn->setCursor(Qt::PointingHandCursor);
-            m_ctrlButtons.push_back({btn, danger});
-            return btn;
+            auto* b = new QPushButton(text, m_titleBar);
+            b->setCursor(Qt::PointingHandCursor);
+            m_ctrlButtons.push_back({b, danger});
+            return b;
         };
 
-        auto* btnMin = makeBtn("—");
-        m_btnMax = makeBtn("□");
-        auto* btnClose = makeBtn("×", true);
+        auto* btnMin = makeBtn("-");
+        m_btnMax = makeBtn("[]");
+        auto* btnClose = makeBtn("x", true);
+        btnMin->setText("—");
+        m_btnMax->setText("□");
+        btnClose->setText("×");
 
-        tbLayout->addWidget(btnMin);
-        tbLayout->addWidget(m_btnMax);
-        tbLayout->addWidget(btnClose);
+        tbLay->addWidget(btnMin);
+        tbLay->addWidget(m_btnMax);
+        tbLay->addWidget(btnClose);
         m_rootLayout->addWidget(m_titleBar);
 
         m_content = new QWidget(this);
-        m_content->setAttribute(Qt::WA_TranslucentBackground);
         m_content->setStyleSheet("background: transparent;");
         m_content->setMinimumSize(1, 1);
         m_rootLayout->addWidget(m_content, 1);
 
         m_grip = new ResizeGrip(this);
         m_grip->move(width() - m_grip->width() - 2, height() - m_grip->height() - 2);
-        if (isEmbeddedX11()) {
-            m_grip->hide();
-        }
+        if (isEmbeddedX11()) m_grip->hide();
 
         m_titleBar->onDragStart = [this](QPoint gPos) {
             focusWindow();
@@ -185,12 +197,12 @@ public:
                 isMaximized = false;
                 m_btnMax->setText("□");
                 updateFrameMargins();
-                int targetW = qMax(320, m_prevGeometry.width());
-                int targetH = qMax(220, m_prevGeometry.height());
-                resize(targetW, targetH);
+                int tw = qMax(320, m_prevGeometry.width());
+                int th = qMax(220, m_prevGeometry.height());
+                resize(tw, th);
                 setActiveStyle(m_isActive);
-                QPoint localParent = parentWidget() ? parentWidget()->mapFromGlobal(gPos) : gPos;
-                move(qMax(0, localParent.x() - qRound(targetW * ratio)), qMax(0, localParent.y() - 16));
+                QPoint lp = parentWidget() ? parentWidget()->mapFromGlobal(gPos) : gPos;
+                move(qMax(0, lp.x() - qRound(tw * ratio)), qMax(0, lp.y() - 16));
             }
             m_dragStartPos = gPos - pos();
         };
@@ -198,9 +210,8 @@ public:
             QPoint next = gPos - m_dragStartPos;
             QRect work = workAreaProvider ? workAreaProvider()
                        : (parentWidget() ? parentWidget()->rect() : QRect(0, 0, 1920, 1080));
-            const int minVisibleX = 80;
-            int minX = work.left() - width() + minVisibleX;
-            int maxX = work.right() - minVisibleX;
+            int minX = work.left() - width() + 80;
+            int maxX = work.right() - 80;
             int maxY = qMax(work.top(), work.bottom() - (m_titleBar ? m_titleBar->height() : 36));
             next.setX(qBound(minX, next.x(), maxX));
             next.setY(qBound(work.top(), next.y(), maxY));
@@ -211,15 +222,11 @@ public:
         };
         m_titleBar->onDragEnd = [this](QPoint gPos) {
             if (!parentWidget()) return;
-            QPoint local = parentWidget()->mapFromGlobal(gPos);
+            QPoint lp = parentWidget()->mapFromGlobal(gPos);
             QRect work = workAreaProvider ? workAreaProvider() : parentWidget()->rect();
-            if (local.y() <= 6) {
-                toggleMaximize();
-            } else if (local.x() <= 14) {
-                snapLeft();
-            } else if (local.x() >= work.width() - 14) {
-                snapRight();
-            }
+            if (lp.y() <= 6) toggleMaximize();
+            else if (lp.x() <= 14) snapLeft();
+            else if (lp.x() >= work.width() - 14) snapRight();
         };
         m_titleBar->onDoubleClick = [this]() { toggleMaximize(); };
 
@@ -230,10 +237,9 @@ public:
         };
         m_grip->onDragMove = [this](QPoint gPos) {
             if (isMaximized) return;
-            QPoint delta = gPos - m_resizeStartGlobal;
-            int nw = qMax(280, m_resizeStartGeom.width() + delta.x());
-            int nh = qMax(200, m_resizeStartGeom.height() + delta.y());
-            resize(nw, nh);
+            QPoint d = gPos - m_resizeStartGlobal;
+            resize(qMax(minimumWidth(), m_resizeStartGeom.width() + d.x()),
+                   qMax(minimumHeight(), m_resizeStartGeom.height() + d.y()));
             m_prevGeometry = geometry();
         };
 
@@ -247,7 +253,7 @@ public:
     QWidget* contentWidget() const { return m_content; }
 
     void setWindowTitleText(const QString& text) {
-        m_titleLabel->setText(text);
+        m_titleLabel->setText(sanitizeSingleLine(text, 80));
     }
 
     void setCustomIconPath(const QString& path) {
@@ -258,6 +264,7 @@ public:
 
     void applyTheme(const OSTheme& theme) {
         m_theme = theme;
+        m_lastStyleKey.clear();
         setActiveStyle(m_isActive);
         if (onThemeChanged) onThemeChanged(theme);
     }
@@ -289,14 +296,13 @@ public:
         QRect target = geometry();
         m_prevGeometry = target;
         if (isEmbeddedX11()) return;
-        int ms = m_theme.animMs(160);
+        int ms = m_theme.animMs(155);
         if (ms <= 0) return;
         if (spec.id == "browser") {
-            runWindowAnim(QPoint(target.x(), target.y() + 20), target.topLeft(), 1.0, 1.0, ms, QEasingCurve::OutQuint);
+            runPosAnim(QPoint(target.x(), target.y() + 20), target.topLeft(), ms, QEasingCurve::OutQuint);
             return;
         }
-        QRect start = target.adjusted(10, 22, -10, 6);
-        runGeometryAnim(start, target, ms, QEasingCurve::OutQuint);
+        runGeometryAnim(target.adjusted(10, 22, -10, 6), target, ms, QEasingCurve::OutQuint);
     }
 
     void focusWindow() {
@@ -308,49 +314,54 @@ public:
 
     void setActiveStyle(bool active) {
         m_isActive = active;
-        int tbH = m_theme.scaled(36);
-        m_titleBar->setFixedHeight(tbH);
+        bool useGlass = m_theme.glassEnabled && !m_theme.hibernateMode;
+        int rad = isMaximized ? 0 : qBound(0, m_theme.cornerRadius, 20);
 
+        QString styleKey = QString("%1|%2|%3|%4|%5|%6|%7")
+            .arg(active ? 1 : 0).arg(m_theme.darkMode ? 1 : 0).arg(useGlass ? 1 : 0)
+            .arg(rad).arg(m_theme.effectiveAccent(), m_customIconPath)
+            .arg(m_theme.desktopScale, 0, 'f', 2);
+        if (styleKey == m_lastStyleKey) return;
+        m_lastStyleKey = styleKey;
+
+        m_titleBar->setFixedHeight(m_theme.scaled(36));
         updateTitleBarIcon();
+        if (m_grip) m_grip->setDarkMode(m_theme.darkMode);
 
-        int btnW = m_theme.scaled(32);
-        int btnH = m_theme.scaled(26);
+        int bw = m_theme.scaled(32);
+        int bh = m_theme.scaled(26);
+        QString baseFg = m_theme.textSecondary();
         for (const auto& pair : m_ctrlButtons) {
-            pair.first->setFixedSize(btnW, btnH);
-            QString hoverBg = pair.second
+            pair.first->setFixedSize(bw, bh);
+            QString hvBg = pair.second
                 ? (m_theme.darkMode ? "#7f1d1d" : "#fee2e2")
-                : (m_theme.darkMode ? "rgba(255, 255, 255, 22)" : "rgba(24, 24, 27, 16)");
-            QString hoverFg = pair.second
+                : m_theme.hoverOverlay();
+            QString hvFg = pair.second
                 ? (m_theme.darkMode ? "#fecaca" : "#dc2626")
                 : m_theme.textPrimary();
-            QString baseFg = m_theme.darkMode ? "#a1a1aa" : "#52525b";
             pair.first->setStyleSheet(QString(
                 "QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; font-size: %2px; font-weight: 600; }"
                 "QPushButton:hover { background: %3; color: %4; }")
-                .arg(baseFg)
-                .arg(m_theme.scaledFont(13))
-                .arg(hoverBg, hoverFg));
+                .arg(baseFg).arg(m_theme.scaledFont(13)).arg(hvBg, hvFg));
         }
 
         QColor border = active
             ? QColor(m_theme.effectiveAccent())
-            : (m_theme.darkMode ? QColor(255, 255, 255, 34) : QColor(24, 24, 27, 34));
-        QColor solidBg = m_theme.darkMode ? QColor("#141418") : QColor("#ffffff");
-        int radius = isMaximized ? 0 : qBound(0, m_theme.cornerRadius, 20);
-        int innerRad = qMax(0, radius - 1);
+            : (m_theme.darkMode ? QColor("#2e2e38") : QColor("#c8c8d2"));
+        QColor solidBg = m_theme.darkMode ? QColor("#14151a") : QColor("#ffffff");
+        int innerRad = qMax(0, rad - 1);
 
-        setGlassAppearance(m_theme.glassEnabled && !m_theme.hibernateMode,
-                           m_theme.darkMode, radius, solidBg, border, true);
+        setGlassAppearance(useGlass, m_theme.darkMode, rad, solidBg, border, true);
 
         QString tbBg;
         if (m_theme.darkMode) {
-            tbBg = (m_theme.glassEnabled && !m_theme.hibernateMode)
-                ? (active ? "rgba(30, 30, 36, 130)" : "rgba(20, 20, 24, 95)")
-                : (active ? "#18181c" : "#121215");
+            tbBg = useGlass
+                ? (active ? "rgba(30, 31, 38, 138)" : "rgba(20, 21, 26, 100)")
+                : (active ? "#1c1d24" : "#15161c");
         } else {
-            tbBg = (m_theme.glassEnabled && !m_theme.hibernateMode)
-                ? (active ? "rgba(255, 255, 255, 120)" : "rgba(244, 244, 245, 95)")
-                : (active ? "#ffffff" : "#f4f4f5");
+            tbBg = useGlass
+                ? (active ? "rgba(255, 255, 255, 130)" : "rgba(244, 244, 246, 105)")
+                : (active ? "#ffffff" : "#f0f0f4");
         }
 
         m_titleBar->setStyleSheet(QString(
@@ -370,16 +381,10 @@ public:
         if (onMinimize) onMinimize(this);
 
         int ms = isEmbeddedX11() ? 0 : m_theme.animMs(125);
-        if (ms <= 0) {
-            hide();
-            return;
-        }
-        QPoint startPos = pos();
-        runWindowAnim(startPos, QPoint(startPos.x(), startPos.y() + 36), 1.0, 1.0, ms, QEasingCurve::InQuad, [this, startPos]() {
-            if (isMinimized) {
-                hide();
-                move(startPos);
-            }
+        if (ms <= 0) { hide(); return; }
+        QPoint p0 = pos();
+        runPosAnim(p0, QPoint(p0.x(), p0.y() + 34), ms, QEasingCurve::InQuad, [this, p0]() {
+            if (isMinimized) { hide(); move(p0); }
         });
     }
 
@@ -401,29 +406,27 @@ public:
         if (onVisibilityChanged) onVisibilityChanged(this, true);
         if (onFocus) onFocus(this);
 
-        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(155);
-        if (ms <= 0) return;
-        runWindowAnim(QPoint(target.x(), target.y() + 26), target.topLeft(), 1.0, 1.0, ms, QEasingCurve::OutQuint);
+        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(150);
+        if (ms > 0) runPosAnim(QPoint(target.x(), target.y() + 24), target.topLeft(), ms, QEasingCurve::OutQuint);
     }
 
     void toggleMaximize() {
         focusWindow();
         if (!parentWidget()) return;
-        QRect targetRect;
-
+        QRect target;
         if (!isMaximized) {
             m_prevGeometry = geometry();
-            targetRect = workAreaProvider ? workAreaProvider() : parentWidget()->rect();
+            target = workAreaProvider ? workAreaProvider() : parentWidget()->rect();
             isMaximized = true;
             m_btnMax->setText("❐");
         } else {
-            targetRect = m_prevGeometry;
+            target = m_prevGeometry;
             isMaximized = false;
             m_btnMax->setText("□");
         }
         updateFrameMargins();
         setActiveStyle(m_isActive);
-        animateToGeometry(targetRect, 145);
+        animateToGeometry(target, 140);
     }
 
     void closeWindow() {
@@ -431,14 +434,14 @@ public:
         m_closing = true;
         if (onBeforeClose) onBeforeClose();
 
-        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(105);
+        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(100);
         if (ms <= 0) {
             hide();
             if (onClose) onClose(this);
             return;
         }
-        QPoint startPos = pos();
-        runWindowAnim(startPos, QPoint(startPos.x(), startPos.y() + 24), 1.0, 1.0, ms, QEasingCurve::InQuad, [this]() {
+        QPoint p0 = pos();
+        runPosAnim(p0, QPoint(p0.x(), p0.y() + 22), ms, QEasingCurve::InQuad, [this]() {
             hide();
             if (onClose) onClose(this);
         });
@@ -456,34 +459,28 @@ protected:
     int hitTestResizeEdges(const QPoint& p) const {
         if (isMaximized) return EdgeNone;
         const int m = isEmbeddedX11() ? 7 : 6;
-        const int cornerM = 14;
-        int edges = EdgeNone;
-        if (p.x() <= m) edges |= EdgeLeft;
-        else if (p.x() >= width() - m) edges |= EdgeRight;
-        if (p.y() <= m) edges |= EdgeTop;
-        else if (p.y() >= height() - m) edges |= EdgeBottom;
+        const int cm = 14;
+        int e = EdgeNone;
+        if (p.x() <= m) e |= EdgeLeft;
+        else if (p.x() >= width() - m) e |= EdgeRight;
+        if (p.y() <= m) e |= EdgeTop;
+        else if (p.y() >= height() - m) e |= EdgeBottom;
 
-        if (edges != EdgeNone) {
-            if (p.x() <= cornerM && (edges & (EdgeTop | EdgeBottom))) edges |= EdgeLeft;
-            if (p.x() >= width() - cornerM && (edges & (EdgeTop | EdgeBottom))) edges |= EdgeRight;
-            if (p.y() <= cornerM && (edges & (EdgeLeft | EdgeRight))) edges |= EdgeTop;
-            if (p.y() >= height() - cornerM && (edges & (EdgeLeft | EdgeRight))) edges |= EdgeBottom;
+        if (e != EdgeNone) {
+            if (p.x() <= cm && (e & (EdgeTop | EdgeBottom))) e |= EdgeLeft;
+            if (p.x() >= width() - cm && (e & (EdgeTop | EdgeBottom))) e |= EdgeRight;
+            if (p.y() <= cm && (e & (EdgeLeft | EdgeRight))) e |= EdgeTop;
+            if (p.y() >= height() - cm && (e & (EdgeLeft | EdgeRight))) e |= EdgeBottom;
         }
-        return edges;
+        return e;
     }
 
-    void updateResizeCursor(int edges) {
-        if (edges == (EdgeLeft | EdgeTop) || edges == (EdgeRight | EdgeBottom)) {
-            setCursor(Qt::SizeFDiagCursor);
-        } else if (edges == (EdgeRight | EdgeTop) || edges == (EdgeLeft | EdgeBottom)) {
-            setCursor(Qt::SizeBDiagCursor);
-        } else if (edges & (EdgeLeft | EdgeRight)) {
-            setCursor(Qt::SizeHorCursor);
-        } else if (edges & (EdgeTop | EdgeBottom)) {
-            setCursor(Qt::SizeVerCursor);
-        } else {
-            unsetCursor();
-        }
+    void updateResizeCursor(int e) {
+        if (e == (EdgeLeft | EdgeTop) || e == (EdgeRight | EdgeBottom)) setCursor(Qt::SizeFDiagCursor);
+        else if (e == (EdgeRight | EdgeTop) || e == (EdgeLeft | EdgeBottom)) setCursor(Qt::SizeBDiagCursor);
+        else if (e & (EdgeLeft | EdgeRight)) setCursor(Qt::SizeHorCursor);
+        else if (e & (EdgeTop | EdgeBottom)) setCursor(Qt::SizeVerCursor);
+        else unsetCursor();
     }
 
     void mousePressEvent(QMouseEvent* e) override {
@@ -503,26 +500,16 @@ protected:
 
     void mouseMoveEvent(QMouseEvent* e) override {
         if (m_resizeEdges != EdgeNone && (e->buttons() & Qt::LeftButton)) {
-            QPoint delta = e->globalPosition().toPoint() - m_resizeStartGlobal;
+            QPoint d = e->globalPosition().toPoint() - m_resizeStartGlobal;
             QRect g = m_resizeStartGeom;
-            const int minW = 280;
-            const int minH = 200;
+            int mw = minimumWidth();
+            int mh = minimumHeight();
 
-            if (m_resizeEdges & EdgeRight) {
-                g.setRight(qMax(g.left() + minW - 1, g.right() + delta.x()));
-            }
-            if (m_resizeEdges & EdgeBottom) {
-                g.setBottom(qMax(g.top() + minH - 1, g.bottom() + delta.y()));
-            }
-            if (m_resizeEdges & EdgeLeft) {
-                int newLeft = qMin(g.right() - minW + 1, g.left() + delta.x());
-                g.setLeft(newLeft);
-            }
-            if (m_resizeEdges & EdgeTop) {
-                int newTop = qMin(g.bottom() - minH + 1, g.top() + delta.y());
-                if (newTop < 0) newTop = 0;
-                g.setTop(newTop);
-            }
+            if (m_resizeEdges & EdgeRight) g.setRight(qMax(g.left() + mw - 1, g.right() + d.x()));
+            if (m_resizeEdges & EdgeBottom) g.setBottom(qMax(g.top() + mh - 1, g.bottom() + d.y()));
+            if (m_resizeEdges & EdgeLeft) g.setLeft(qMin(g.right() - mw + 1, g.left() + d.x()));
+            if (m_resizeEdges & EdgeTop) g.setTop(qMax(0, qMin(g.bottom() - mh + 1, g.top() + d.y())));
+
             if (g != geometry()) {
                 setGeometry(g);
                 m_prevGeometry = g;
@@ -577,26 +564,7 @@ private:
     QString m_badgeText = "APP";
     QString m_badgeColor = "#3b82f6";
     QString m_customIconPath;
-
-    void updateTitleBarIcon() {
-        if (!m_badgeLabel) return;
-        int icoPx = m_theme.scaled(22);
-        m_badgeLabel->setFixedSize(icoPx, icoPx);
-        QPixmap pm;
-        if (!m_customIconPath.isEmpty()) {
-            QPixmap loaded(m_customIconPath);
-            if (loaded.isNull()) loaded = QIcon(m_customIconPath).pixmap(icoPx, icoPx);
-            if (!loaded.isNull()) {
-                pm = loaded.scaled(icoPx, icoPx, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
-        }
-        if (pm.isNull()) {
-            pm = OSIcons::pixmap(
-                spec.id, icoPx, m_theme.darkMode, QColor(m_theme.effectiveAccent()),
-                m_badgeText, m_badgeColor);
-        }
-        m_badgeLabel->setPixmap(pm);
-    }
+    QString m_lastStyleKey;
     QLabel* m_titleLabel = nullptr;
     QPushButton* m_btnMax = nullptr;
     QVector<QPair<QPushButton*, bool>> m_ctrlButtons;
@@ -611,15 +579,27 @@ private:
     QRect m_prevGeometry;
     bool m_closing = false;
 
+    void updateTitleBarIcon() {
+        if (!m_badgeLabel) return;
+        int px = m_theme.scaled(22);
+        m_badgeLabel->setFixedSize(px, px);
+        QPixmap pm;
+        if (!m_customIconPath.isEmpty()) {
+            QPixmap loaded(m_customIconPath);
+            if (loaded.isNull()) loaded = QIcon(m_customIconPath).pixmap(px, px);
+            if (!loaded.isNull()) pm = loaded.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+        if (pm.isNull()) {
+            pm = OSIcons::pixmap(spec.id, px, m_theme.darkMode, QColor(m_theme.effectiveAccent()), m_badgeText, m_badgeColor);
+        }
+        m_badgeLabel->setPixmap(pm);
+    }
+
     void updateFrameMargins() {
         if (!m_rootLayout) return;
-        if (isMaximized) {
-            m_rootLayout->setContentsMargins(0, 0, 0, 0);
-        } else if (isEmbeddedX11()) {
-            m_rootLayout->setContentsMargins(5, 1, 5, 5);
-        } else {
-            m_rootLayout->setContentsMargins(1, 1, 1, 1);
-        }
+        if (isMaximized) m_rootLayout->setContentsMargins(0, 0, 0, 0);
+        else if (isEmbeddedX11()) m_rootLayout->setContentsMargins(5, 1, 5, 5);
+        else m_rootLayout->setContentsMargins(1, 1, 1, 1);
     }
 
     void stopCurrentAnim() {
@@ -628,27 +608,19 @@ private:
             m_anim->deleteLater();
             m_anim = nullptr;
         }
-        if (graphicsEffect()) setGraphicsEffect(nullptr);
     }
 
-    void animateToGeometry(const QRect& targetRect, int baseMs) {
-        if (isEmbeddedX11() || spec.id == "browser") {
-            setGeometry(targetRect);
-            return;
-        }
+    void animateToGeometry(const QRect& target, int baseMs) {
+        if (isEmbeddedX11() || spec.id == "browser") { setGeometry(target); return; }
         int ms = m_theme.animMs(baseMs);
-        if (ms <= 0) {
-            setGeometry(targetRect);
-            return;
-        }
-        runGeometryAnim(geometry(), targetRect, ms, QEasingCurve::OutQuint);
+        if (ms <= 0) { setGeometry(target); return; }
+        runGeometryAnim(geometry(), target, ms, QEasingCurve::OutQuint);
     }
 
     void runGeometryAnim(const QRect& from, const QRect& to, int ms,
                          QEasingCurve::Type curve, std::function<void()> onDone = nullptr) {
         stopCurrentAnim();
         setGeometry(from);
-
         auto* anim = new QPropertyAnimation(this, "geometry", this);
         anim->setDuration(ms);
         anim->setStartValue(from);
@@ -662,23 +634,19 @@ private:
         anim->start(QAbstractAnimation::DeleteWhenStopped);
     }
 
-    void runWindowAnim(const QPoint& from, const QPoint& to, qreal fromOp, qreal toOp,
-                       int ms, QEasingCurve::Type curve, std::function<void()> onDone = nullptr) {
-        Q_UNUSED(fromOp);
-        Q_UNUSED(toOp);
+    void runPosAnim(const QPoint& from, const QPoint& to, int ms,
+                    QEasingCurve::Type curve, std::function<void()> onDone = nullptr) {
         stopCurrentAnim();
         move(from);
-
-        auto* posAnim = new QPropertyAnimation(this, "pos", this);
-        posAnim->setDuration(ms);
-        posAnim->setStartValue(from);
-        posAnim->setEndValue(to);
-        posAnim->setEasingCurve(curve);
-        connect(posAnim, &QPropertyAnimation::finished, this, [this, onDone]() {
+        auto* anim = new QPropertyAnimation(this, "pos", this);
+        anim->setDuration(ms);
+        anim->setStartValue(from);
+        anim->setEndValue(to);
+        anim->setEasingCurve(curve);
+        connect(anim, &QPropertyAnimation::finished, this, [onDone]() {
             if (onDone) onDone();
         });
-
-        m_anim = posAnim;
-        posAnim->start(QAbstractAnimation::DeleteWhenStopped);
+        m_anim = anim;
+        anim->start(QAbstractAnimation::DeleteWhenStopped);
     }
 };

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Theme.hpp"
 #include <QApplication>
 #include <QBoxLayout>
 #include <QCheckBox>
@@ -8,6 +9,7 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -18,6 +20,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
@@ -37,6 +40,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -56,12 +60,16 @@ public:
     };
 
     explicit TLang(Hooks hooks = {}, QString sandboxDir = QDir::homePath() + "/TOS_Space")
-        : hooks_(std::move(hooks)), sandboxRoot_(QDir::cleanPath(sandboxDir)) {}
+        : hooks_(std::move(hooks)), sandboxRoot_(QDir::cleanPath(sandboxDir)) {
+        QDir().mkpath(sandboxRoot_);
+        QString canon = QFileInfo(sandboxRoot_).canonicalFilePath();
+        canonSandbox_ = canon.isEmpty() ? sandboxRoot_ : canon;
+    }
 
     bool runFile(const QString& filePath) {
         QFile f(filePath);
         if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            emitPrint("[TLang] Cannot open file: " + filePath);
+            emitPrint("[TLang] Cannot open: " + filePath);
             return false;
         }
         QFileInfo fi(filePath);
@@ -89,20 +97,22 @@ public:
         layoutStack_.clear();
         baseCss_.clear();
         quickStyleMap_.clear();
+        dialogTimes_.clear();
         activeLayout_ = nullptr;
         activeWindow_ = nullptr;
         activeStack_ = nullptr;
         lastWidget_ = nullptr;
         widgetCounter_ = 0;
         stepCount_ = 0;
+        inModal_ = false;
         flow_ = Flow::None;
         returnVal_.clear();
 
         QString startDir = baseDir.isEmpty() ? sandboxRoot_ : baseDir;
-        std::set<QString> includedFiles;
-        if (!entryFile.isEmpty()) includedFiles.insert(entryFile);
+        std::set<QString> included;
+        if (!entryFile.isEmpty()) included.insert(entryFile);
 
-        lines_ = normalizeSource(rawSource, startDir, includedFiles);
+        lines_ = normalizeSource(rawSource, startDir, included, 0);
         return execRange(0, static_cast<int>(lines_.size()));
     }
 
@@ -148,6 +158,7 @@ private:
 
     Hooks hooks_;
     QString sandboxRoot_;
+    QString canonSandbox_;
     QStringList lines_;
 
     std::map<QString, QString> vars_;
@@ -166,6 +177,7 @@ private:
     std::map<QString, int> pageIndices_;
     std::map<QString, QPushButton*> navButtons_;
     std::vector<QTimer*> timers_;
+    std::deque<qint64> dialogTimes_;
 
     std::vector<std::pair<QString, QString>> cmdAliases_;
     QString customYes_ = "halal";
@@ -186,25 +198,65 @@ private:
     int widgetCounter_ = 0;
 
     int stepCount_ = 0;
+    bool inModal_ = false;
     Flow flow_ = Flow::None;
     QString returnVal_;
+
     static constexpr int kMaxSteps = 80000;
+    static constexpr int kMaxTimers = 16;
+    static constexpr int kMaxIncludeDepth = 8;
+    static constexpr int kMaxDialogsPerWindow = 4;
+    static constexpr qint64 kDialogWindowMs = 5000;
 
     QBoxLayout* currentLayout() const {
-        if (!layoutStack_.empty()) return layoutStack_.back();
-        return activeLayout_;
+        return layoutStack_.empty() ? activeLayout_ : layoutStack_.back();
     }
 
     void emitPrint(const QString& msg) const {
         if (hooks_.onPrint) hooks_.onPrint(msg);
     }
 
+    bool allowModalDialog() {
+        if (inModal_) return false;
+        qint64 now = QDateTime::currentMSecsSinceEpoch();
+        while (!dialogTimes_.empty() && (now - dialogTimes_.front()) > kDialogWindowMs) {
+            dialogTimes_.pop_front();
+        }
+        if (static_cast<int>(dialogTimes_.size()) >= kMaxDialogsPerWindow) {
+            emitPrint("[TLang] Dialog rate limit reached.");
+            return false;
+        }
+        dialogTimes_.push_back(now);
+        return true;
+    }
+
+    void showScrollableAlert(const QString& title, const QString& text) {
+        QDialog dlg(activeWindow_);
+        dlg.setWindowTitle(sanitizeSingleLine(title, 64));
+        dlg.resize(440, 260);
+        dlg.setMaximumSize(520, 360);
+        auto* lay = new QVBoxLayout(&dlg);
+        lay->setContentsMargins(14, 14, 14, 12);
+        lay->setSpacing(10);
+
+        auto* te = new QPlainTextEdit(&dlg);
+        te->setReadOnly(true);
+        te->setPlainText(text.left(16384));
+        lay->addWidget(te, 1);
+
+        auto* row = new QHBoxLayout();
+        row->addStretch();
+        auto* okBtn = new QPushButton("OK", &dlg);
+        okBtn->setCursor(Qt::PointingHandCursor);
+        QObject::connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        row->addWidget(okBtn);
+        lay->addLayout(row);
+        dlg.exec();
+    }
+
     void stopAllTimers() {
         for (QTimer* t : timers_) {
-            if (t) {
-                t->stop();
-                t->deleteLater();
-            }
+            if (t) { t->stop(); t->deleteLater(); }
         }
         timers_.clear();
     }
@@ -219,39 +271,27 @@ private:
     }
 
     void syncInputsToVars() {
-        for (const auto& [varName, edit] : inputs_) {
-            if (edit) vars_[varName] = edit->text();
-        }
-        for (const auto& [varName, area] : textareas_) {
-            if (area) vars_[varName] = area->toPlainText();
-        }
-        for (const auto& [varName, sl] : sliders_) {
-            if (sl) vars_[varName] = QString::number(sl->value());
-        }
-        for (const auto& [varName, cb] : checkboxes_) {
-            if (cb) vars_[varName] = cb->isChecked() ? "yes" : "no";
-        }
-        for (const auto& [varName, dd] : dropdowns_) {
-            if (dd) vars_[varName] = dd->currentText();
-        }
+        for (const auto& [k, e] : inputs_) if (e) vars_[k] = e->text();
+        for (const auto& [k, a] : textareas_) if (a) vars_[k] = a->toPlainText();
+        for (const auto& [k, s] : sliders_) if (s) vars_[k] = QString::number(s->value());
+        for (const auto& [k, c] : checkboxes_) if (c) vars_[k] = c->isChecked() ? "yes" : "no";
+        for (const auto& [k, d] : dropdowns_) if (d) vars_[k] = d->currentText();
     }
 
     void setVar(const QString& name, const QString& val) {
         vars_[name] = val;
-        if (auto it = labels_.find(name); it != labels_.end() && it->second) {
+        if (auto it = labels_.find(name); it != labels_.end() && it->second) it->second->setText(val);
+        if (auto it = inputs_.find(name); it != inputs_.end() && it->second && it->second->text() != val) {
             it->second->setText(val);
         }
-        if (auto it = inputs_.find(name); it != inputs_.end() && it->second) {
-            if (it->second->text() != val) it->second->setText(val);
-        }
-        if (auto it = textareas_.find(name); it != textareas_.end() && it->second) {
-            if (it->second->toPlainText() != val) it->second->setPlainText(val);
+        if (auto it = textareas_.find(name); it != textareas_.end() && it->second && it->second->toPlainText() != val) {
+            it->second->setPlainText(val);
         }
         if (auto it = sliders_.find(name); it != sliders_.end() && it->second) {
             bool ok = false;
             int iv = val.toInt(&ok);
             if (ok && it->second->value() != iv) {
-                QSignalBlocker blocker(it->second);
+                QSignalBlocker b(it->second);
                 it->second->setValue(iv);
             }
         }
@@ -263,14 +303,14 @@ private:
         if (auto it = checkboxes_.find(name); it != checkboxes_.end() && it->second) {
             bool chk = (val == "yes" || val == "true" || val == customYes_ || val == "1");
             if (it->second->isChecked() != chk) {
-                QSignalBlocker blocker(it->second);
+                QSignalBlocker b(it->second);
                 it->second->setChecked(chk);
             }
         }
         if (auto it = dropdowns_.find(name); it != dropdowns_.end() && it->second) {
             int idx = it->second->findText(val);
             if (idx >= 0 && it->second->currentIndex() != idx) {
-                QSignalBlocker blocker(it->second);
+                QSignalBlocker b(it->second);
                 it->second->setCurrentIndex(idx);
             }
         }
@@ -278,7 +318,6 @@ private:
 
     void loadSyntax() {
         cmdAliases_.clear();
-
         customYes_ = "halal";
         customNo_ = "haram";
         customNothing_ = "nuffin";
@@ -335,19 +374,18 @@ private:
                 if (line.isEmpty() || line.startsWith('#') || line.startsWith("//")) continue;
                 int eq = line.indexOf('=');
                 if (eq <= 0) continue;
+                QString canon = line.left(eq).trimmed();
+                QString cust = line.mid(eq + 1).trimmed();
+                if (canon.isEmpty() || cust.isEmpty()) continue;
 
-                QString canonical = line.left(eq).trimmed();
-                QString custom = line.mid(eq + 1).trimmed();
-                if (canonical.isEmpty() || custom.isEmpty()) continue;
-
-                if (canonical == "yes" || canonical == "true") customYes_ = custom;
-                else if (canonical == "no" || canonical == "false") customNo_ = custom;
-                else if (canonical == "nothing" || canonical == "null") customNothing_ = custom;
-                else if (canonical == "is") customIs_ = custom;
-                else if (canonical == "is not") customIsNot_ = custom;
-                else if (canonical == "above") customAbove_ = custom;
-                else if (canonical == "below") customBelow_ = custom;
-                else if (custom != canonical) cmdAliases_.push_back({custom, canonical});
+                if (canon == "yes" || canon == "true") customYes_ = cust;
+                else if (canon == "no" || canon == "false") customNo_ = cust;
+                else if (canon == "nothing" || canon == "null") customNothing_ = cust;
+                else if (canon == "is") customIs_ = cust;
+                else if (canon == "is not") customIsNot_ = cust;
+                else if (canon == "above") customAbove_ = cust;
+                else if (canon == "below") customBelow_ = cust;
+                else if (cust != canon) cmdAliases_.push_back({cust, canon});
             }
         }
 
@@ -355,46 +393,53 @@ private:
                   [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
     }
 
+    bool isInsideCanonSandbox(const QString& target) const {
+        QFileInfo fi(target);
+        QString probe = fi.exists() ? fi.canonicalFilePath() : QString();
+        if (probe.isEmpty()) {
+            QDir d = fi.dir();
+            while (!d.exists()) {
+                if (!d.cdUp()) return false;
+            }
+            QString cp = QFileInfo(d.absolutePath()).canonicalFilePath();
+            if (cp.isEmpty()) return false;
+            probe = cp;
+        }
+        return probe == canonSandbox_ || probe.startsWith(canonSandbox_ + "/");
+    }
+
     QString resolveModulePath(const QString& rel, const QString& baseDir) const {
         QString cleaned = stripQuotes(rel).trimmed();
         if (cleaned.isEmpty()) return {};
-
-        QStringList candidates = {
+        const QStringList cands = {
             QDir::cleanPath(baseDir + "/" + cleaned),
             QDir::cleanPath(baseDir + "/" + cleaned + ".tos"),
             QDir::cleanPath(sandboxRoot_ + "/" + cleaned),
             QDir::cleanPath(sandboxRoot_ + "/" + cleaned + ".tos")
         };
-
-        for (const QString& cand : candidates) {
-            if (!cand.startsWith(sandboxRoot_)) continue;
-            if (QFileInfo::exists(cand) && QFileInfo(cand).isFile()) {
-                return QFileInfo(cand).canonicalFilePath();
-            }
+        for (const QString& c : cands) {
+            if (c != sandboxRoot_ && !c.startsWith(sandboxRoot_ + "/")) continue;
+            QFileInfo fi(c);
+            if (!fi.exists() || !fi.isFile()) continue;
+            QString canon = fi.canonicalFilePath();
+            if (canon == canonSandbox_ || canon.startsWith(canonSandbox_ + "/")) return canon;
         }
         return {};
     }
 
-    QStringList normalizeSource(const QString& raw, const QString& baseDir, std::set<QString>& includedFiles) const {
+    QStringList normalizeSource(const QString& raw, const QString& baseDir,
+                                std::set<QString>& included, int depth) const {
         QStringList out;
+        if (depth > kMaxIncludeDepth) return out;
         int cssDepth = 0;
 
         for (QString line : raw.split('\n')) {
             if (cssDepth > 0) {
-                QString trimmed = line.trimmed();
-                if (trimmed.isEmpty()) continue;
-
-                int opens = trimmed.count('{');
-                int closes = trimmed.count('}');
-                int nextDepth = cssDepth + opens - closes;
-
-                if (trimmed == "}" && nextDepth <= 0) {
-                    out.append("}");
-                    cssDepth = 0;
-                } else {
-                    out.append(trimmed);
-                    cssDepth = std::max(0, nextDepth);
-                }
+                QString t = line.trimmed();
+                if (t.isEmpty()) continue;
+                int nextD = cssDepth + t.count('{') - t.count('}');
+                if (t == "}" && nextD <= 0) { out.append("}"); cssDepth = 0; }
+                else { out.append(t); cssDepth = std::max(0, nextD); }
                 continue;
             }
 
@@ -404,62 +449,52 @@ private:
                 if (c == '\\') { ++k; continue; }
                 if (c == '"' && !inS) inD = !inD;
                 else if (c == '\'' && !inD) inS = !inS;
-                else if (!inD && !inS && c == '/' && line[k + 1] == '/') {
-                    line = line.left(k);
-                    break;
-                }
+                else if (!inD && !inS && c == '/' && line[k + 1] == '/') { line = line.left(k); break; }
             }
 
             line = line.trimmed();
             if (line.isEmpty() || line.startsWith('#')) continue;
-
             if (line.startsWith('}') && line.size() > 1) {
                 out.append("}");
                 line = line.mid(1).trimmed();
             }
 
-            QString normalized;
-            if (line.endsWith('{') && line.size() > 1) {
-                normalized = rewriteCommand(line.left(line.size() - 1).trimmed()) + " {";
-            } else {
-                normalized = rewriteCommand(line);
-            }
+            QString norm = (line.endsWith('{') && line.size() > 1)
+                ? (rewriteCommand(line.left(line.size() - 1).trimmed()) + " {")
+                : rewriteCommand(line);
 
-            if (normalized.startsWith("use ")) {
-                QString modArg = normalized.mid(4).trimmed();
-                QString modPath = resolveModulePath(modArg, baseDir);
-                if (modPath.isEmpty()) {
-                    emitPrint("[TLang] Stack file not found in /tos_space: " + modArg);
-                } else if (!includedFiles.count(modPath)) {
-                    includedFiles.insert(modPath);
-                    QFile mf(modPath);
+            if (norm.startsWith("use ")) {
+                QString arg = norm.mid(4).trimmed();
+                QString mp = resolveModulePath(arg, baseDir);
+                if (mp.isEmpty()) {
+                    emitPrint("[TLang] Module not found: " + arg);
+                } else if (!included.count(mp)) {
+                    included.insert(mp);
+                    QFile mf(mp);
                     if (mf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                        QString modRaw = QString::fromUtf8(mf.readAll());
-                        QString modDir = QFileInfo(modPath).absolutePath();
-                        out.append(normalizeSource(modRaw, modDir, includedFiles));
+                        out.append(normalizeSource(QString::fromUtf8(mf.readAll()),
+                                                   QFileInfo(mp).absolutePath(), included, depth + 1));
                     }
                 }
                 continue;
             }
 
-            if (normalized == "css {" || normalized == "style {") {
+            if (norm == "css {" || norm == "style {") {
                 out.append("css {");
                 cssDepth = 1;
             } else {
-                out.append(normalized);
+                out.append(norm);
             }
         }
         return out;
     }
 
     QString rewriteCommand(const QString& stmt) const {
-        for (const auto& [custom, canonical] : cmdAliases_) {
-            if (stmt == custom) return canonical;
-            if (stmt.startsWith(custom + " ")) {
-                return canonical + stmt.mid(custom.size());
-            }
-            if (!custom.back().isLetterOrNumber() && stmt.startsWith(custom)) {
-                return canonical + " " + stmt.mid(custom.size()).trimmed();
+        for (const auto& [cust, canon] : cmdAliases_) {
+            if (stmt == cust) return canon;
+            if (stmt.startsWith(cust + " ")) return canon + stmt.mid(cust.size());
+            if (!cust.back().isLetterOrNumber() && stmt.startsWith(cust)) {
+                return canon + " " + stmt.mid(cust.size()).trimmed();
             }
         }
         return stmt;
@@ -487,21 +522,13 @@ private:
         bool inD = false, inS = false;
         for (int i = 0; i < raw.size(); ++i) {
             QChar c = raw[i];
-            if (c == '\\' && i + 1 < raw.size()) {
-                cur += c;
-                cur += raw[++i];
-                continue;
-            }
+            if (c == '\\' && i + 1 < raw.size()) { cur += c; cur += raw[++i]; continue; }
             if (c == '"' && !inS) inD = !inD;
             else if (c == '\'' && !inD) inS = !inS;
             else if (!inD && !inS) {
                 if (c == '(') depth++;
                 else if (c == ')') depth = std::max(0, depth - 1);
-                else if (c == ',' && depth == 0) {
-                    args.append(cur.trimmed());
-                    cur.clear();
-                    continue;
-                }
+                else if (c == ',' && depth == 0) { args.append(cur.trimmed()); cur.clear(); continue; }
             }
             cur += c;
         }
@@ -516,11 +543,9 @@ private:
         auto it = re.globalMatch(text);
         while (it.hasNext()) {
             auto m = it.next();
-            QString name = m.captured(1);
-            auto v = vars_.find(name);
+            auto v = vars_.find(m.captured(1));
             if (v != vars_.end()) {
-                reps.push_back({static_cast<int>(m.capturedStart()),
-                                {static_cast<int>(m.capturedLength()), v->second}});
+                reps.push_back({static_cast<int>(m.capturedStart()), {static_cast<int>(m.capturedLength()), v->second}});
             }
         }
         for (int i = reps.size() - 1; i >= 0; --i) {
@@ -550,7 +575,6 @@ private:
     int findTopLevelOp(const QString& expr, const QStringList& ops, QString& matchedOp) const {
         int depth = 0;
         bool inD = false, inS = false;
-
         for (int i = expr.size() - 1; i >= 0; --i) {
             QChar c = expr[i];
             if (c == '"' && !inS) inD = !inD;
@@ -574,10 +598,10 @@ private:
     QString invokeFunc(const FuncDef& fn, const QStringList& args) {
         std::map<QString, std::pair<bool, QString>> saved;
         for (int p = 0; p < fn.params.size(); ++p) {
-            const QString& pname = fn.params[p];
-            bool had = vars_.count(pname) > 0;
-            saved[pname] = {had, had ? vars_[pname] : QString()};
-            vars_[pname] = (p < args.size()) ? args[p] : QString();
+            const QString& pn = fn.params[p];
+            bool had = vars_.count(pn) > 0;
+            saved[pn] = {had, had ? vars_[pn] : QString()};
+            vars_[pn] = (p < args.size()) ? args[p] : QString();
         }
 
         Flow prevFlow = flow_;
@@ -591,9 +615,9 @@ private:
         flow_ = prevFlow;
         returnVal_ = prevRet;
 
-        for (const auto& [pname, st] : saved) {
-            if (st.first) vars_[pname] = st.second;
-            else vars_.erase(pname);
+        for (const auto& [pn, st] : saved) {
+            if (st.first) vars_[pn] = st.second;
+            else vars_.erase(pn);
         }
         vars_["_result"] = out;
         return out;
@@ -606,22 +630,17 @@ private:
         if (e.startsWith("call ")) {
             QString rest = e.mid(5).trimmed();
             int lp = rest.indexOf('(');
-            QString fname = (lp > 0 && rest.endsWith(')')) ? rest.left(lp).trimmed() : rest;
-            QStringList evalArgs;
+            QString fn = (lp > 0 && rest.endsWith(')')) ? rest.left(lp).trimmed() : rest;
+            QStringList args;
             if (lp > 0 && rest.endsWith(')')) {
-                for (const QString& a : splitArgs(rest.mid(lp + 1, rest.size() - lp - 2))) {
-                    evalArgs.append(evalExpr(a));
-                }
+                for (const QString& a : splitArgs(rest.mid(lp + 1, rest.size() - lp - 2))) args.append(evalExpr(a));
             }
-            if (funcs_.count(fname) && !disabledFuncs_.count(fname)) {
-                return invokeFunc(funcs_[fname], evalArgs);
-            }
-            return {};
+            return (funcs_.count(fn) && !disabledFuncs_.count(fn)) ? invokeFunc(funcs_[fn], args) : QString();
         }
 
         if (e.size() >= 2 && e.front() == '(' && e.back() == ')') {
             int depth = 0;
-            bool inD = false, inS = false, wrapsAll = true;
+            bool inD = false, inS = false, wraps = true;
             for (int i = 0; i < e.size() - 1; ++i) {
                 QChar c = e[i];
                 if (c == '"' && !inS) inD = !inD;
@@ -629,21 +648,20 @@ private:
                 else if (!inD && !inS) {
                     if (c == '(') depth++;
                     else if (c == ')') depth--;
-                    if (depth == 0) { wrapsAll = false; break; }
+                    if (depth == 0) { wraps = false; break; }
                 }
             }
-            if (wrapsAll) return evalExpr(e.mid(1, e.size() - 2));
+            if (wraps) return evalExpr(e.mid(1, e.size() - 2));
         }
 
         QString op;
         int idx = findTopLevelOp(e, {" + ", " - "}, op);
         if (idx < 0) idx = findTopLevelOp(e, {" * ", " / ", " % "}, op);
         if (idx > 0) {
-            QString lhsStr = evalExpr(e.left(idx));
-            QString rhsStr = evalExpr(e.mid(idx + op.size()));
+            QString ls = evalExpr(e.left(idx));
+            QString rs = evalExpr(e.mid(idx + op.size()));
             bool ok1 = false, ok2 = false;
-            double a = lhsStr.toDouble(&ok1);
-            double b = rhsStr.toDouble(&ok2);
+            double a = ls.toDouble(&ok1), b = rs.toDouble(&ok2);
             if (ok1 && ok2) {
                 if (op == " + ") return QString::number(a + b);
                 if (op == " - ") return QString::number(a - b);
@@ -651,7 +669,7 @@ private:
                 if (op == " / ") return (b == 0.0) ? "0" : QString::number(a / b);
                 if (op == " % ") return (b == 0.0) ? "0" : QString::number(std::fmod(a, b));
             } else if (op == " + ") {
-                return lhsStr + rhsStr;
+                return ls + rs;
             }
         }
 
@@ -664,9 +682,8 @@ private:
             for (const QString& ra : rawArgs) a.append(evalExpr(ra));
 
             if (fn == "rgb" && a.size() >= 3) {
-                return QColor(qBound(0, a[0].toInt(), 255),
-                              qBound(0, a[1].toInt(), 255),
-                              qBound(0, a[2].toInt(), 255)).name(QColor::HexRgb).toUpper();
+                return QColor(qBound(0, a[0].toInt(), 255), qBound(0, a[1].toInt(), 255), qBound(0, a[2].toInt(), 255))
+                    .name(QColor::HexRgb).toUpper();
             }
             if ((fn == "random" || fn == "rand") && a.size() >= 2) {
                 int lo = a[0].toInt(), hi = a[1].toInt();
@@ -686,28 +703,21 @@ private:
                 return (b == 0.0) ? "0" : QString::number(std::fmod(a[0].toDouble(), b));
             }
             if (fn == "len" && a.size() >= 1) {
-                QString raw0 = rawArgs[0].trimmed();
-                if (lists_.count(raw0)) return QString::number(lists_[raw0].size());
-                return QString::number(a[0].size());
+                QString r0 = rawArgs[0].trimmed();
+                return QString::number(lists_.count(r0) ? lists_[r0].size() : a[0].size());
             }
             if (fn == "upper" && a.size() >= 1) return a[0].toUpper();
             if (fn == "lower" && a.size() >= 1) return a[0].toLower();
             if (fn == "trim" && a.size() >= 1) return a[0].trimmed();
             if (fn == "contains" && a.size() >= 2) return a[0].contains(a[1]) ? "yes" : "no";
-            if (fn == "replace" && a.size() >= 3) {
-                QString s = a[0];
-                return s.replace(a[1], a[2]);
-            }
+            if (fn == "replace" && a.size() >= 3) { QString s = a[0]; return s.replace(a[1], a[2]); }
             if (fn == "substr" && a.size() >= 2) {
                 int pos = std::max(0, a[1].toInt());
-                int n = (a.size() >= 3) ? a[2].toInt() : -1;
-                return a[0].mid(pos, n);
+                return a[0].mid(pos, a.size() >= 3 ? a[2].toInt() : -1);
             }
             if (fn == "time") return QDateTime::currentDateTime().toString(a.isEmpty() ? "HH:mm:ss" : a[0]);
             if (fn == "date") return QDateTime::currentDateTime().toString(a.isEmpty() ? "yyyy-MM-dd" : a[0]);
-            if (fn == "clipboard") {
-                return QApplication::clipboard() ? QApplication::clipboard()->text() : QString();
-            }
+            if (fn == "clipboard") return QApplication::clipboard() ? QApplication::clipboard()->text() : QString();
             if (fn == "exists" && a.size() >= 1) {
                 QString p = safePath(a[0]);
                 return (!p.isEmpty() && QFileInfo::exists(p)) ? "yes" : "no";
@@ -715,14 +725,11 @@ private:
             if (fn == "listdir") {
                 QString p = a.isEmpty() ? sandboxRoot_ : safePath(a[0]);
                 if (p.isEmpty()) return {};
-                QDir d(p);
-                return d.entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::DirsFirst | QDir::Name).join(", ");
+                return QDir(p).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::DirsFirst | QDir::Name).join(", ");
             }
 
-            QString origName = fm.captured(1);
-            if (funcs_.count(origName) && !disabledFuncs_.count(origName)) {
-                return invokeFunc(funcs_[origName], a);
-            }
+            QString orig = fm.captured(1);
+            if (funcs_.count(orig) && !disabledFuncs_.count(orig)) return invokeFunc(funcs_[orig], a);
         }
 
         if (e.size() >= 2 && ((e.front() == '"' && e.back() == '"') ||
@@ -750,8 +757,7 @@ private:
     int findMatchingCssBrace(int openIdx) const {
         int depth = 1;
         for (int i = openIdx + 1; i < lines_.size(); ++i) {
-            depth += lines_[i].count('{');
-            depth -= lines_[i].count('}');
+            depth += lines_[i].count('{') - lines_[i].count('}');
             if (depth <= 0) return i;
         }
         return -1;
@@ -759,20 +765,18 @@ private:
 
     bool evalCondition(const QString& cond) {
         QString c = cond.trimmed();
-
-        QString logicOp;
-        int lidx = findTopLevelOp(c, {" or "}, logicOp);
-        if (lidx > 0) return evalCondition(c.left(lidx)) || evalCondition(c.mid(lidx + 4));
-        lidx = findTopLevelOp(c, {" and "}, logicOp);
-        if (lidx > 0) return evalCondition(c.left(lidx)) && evalCondition(c.mid(lidx + 5));
-
+        QString lo;
+        int li = findTopLevelOp(c, {" or "}, lo);
+        if (li > 0) return evalCondition(c.left(li)) || evalCondition(c.mid(li + 4));
+        li = findTopLevelOp(c, {" and "}, lo);
+        if (li > 0) return evalCondition(c.left(li)) && evalCondition(c.mid(li + 5));
         if (c.startsWith("not ")) return !evalCondition(c.mid(4).trimmed());
 
         auto splitOp = [&](const QStringList& ops, QString& lhs, QString& rhs) -> bool {
             for (const QString& op : ops) {
                 QString sep = " " + op + " ";
-                if (c.contains(sep)) {
-                    int idx = c.indexOf(sep);
+                int idx = c.indexOf(sep);
+                if (idx >= 0) {
                     lhs = evalExpr(c.left(idx));
                     rhs = evalExpr(c.mid(idx + sep.size()));
                     return true;
@@ -788,7 +792,6 @@ private:
         if (splitOp({customAbove_, "above", ">"}, lhs, rhs)) return lhs.toDouble() > rhs.toDouble();
         if (splitOp({customBelow_, "below", "<"}, lhs, rhs)) return lhs.toDouble() < rhs.toDouble();
         if (splitOp({customIs_, "is", "=="}, lhs, rhs)) return lhs == rhs;
-
         return isTruthy(c);
     }
 
@@ -798,16 +801,18 @@ private:
         else if (p.startsWith("/tos_space/")) p = p.mid(11);
         else if (p.startsWith("/home/usr/")) p = p.mid(10);
         else if (p.startsWith("~/")) p = p.mid(2);
+
         QString full = p.isEmpty() ? sandboxRoot_ : QDir::cleanPath(sandboxRoot_ + "/" + p);
         if (full != sandboxRoot_ && !full.startsWith(sandboxRoot_ + "/")) return {};
+        if (!isInsideCanonSandbox(full)) return {};
         return full;
     }
 
     static QString resolveShellBinary() {
         QString prefix = qEnvironmentVariable("PREFIX");
         if (!prefix.isEmpty()) {
-            QString termuxSh = QDir(prefix).filePath("bin/sh");
-            if (QFileInfo(termuxSh).isExecutable()) return termuxSh;
+            QString sh = QDir(prefix).filePath("bin/sh");
+            if (QFileInfo(sh).isExecutable()) return sh;
         }
         if (QFileInfo("/bin/sh").isExecutable()) return "/bin/sh";
         if (QFileInfo("/system/bin/sh").isExecutable()) return "/system/bin/sh";
@@ -817,9 +822,7 @@ private:
     void refreshStyleSheet() {
         if (!activeWindow_) return;
         QString combined = baseCss_;
-        for (const auto& [selector, block] : quickStyleMap_) {
-            combined += "\n" + selector + " { " + block + "}";
-        }
+        for (const auto& [sel, block] : quickStyleMap_) combined += "\n" + sel + " { " + block + "}";
         activeWindow_->setStyleSheet(combined);
     }
 
@@ -831,31 +834,34 @@ private:
 
     void applyBuiltInTheme(const QString& name) {
         QString t = name.trimmed().toLower();
-        QString bg = "#0b0b0e", side = "#101014", card = "#131319", border = "#22222c";
-        QString btnBg = "#1a1a22", btnHover = "#22222d", text = "#f4f4f5", muted = "#a1a1aa", accent = "#e4e4e7";
+        QString bg = "#0b0b0e", side = "#101014", card = "#131319", bd = "#22222c";
+        QString btnBg = "#1a1a22", btnHv = "#22222d", text = "#f4f4f5", muted = "#a1a1aa", acc = "#e4e4e7";
 
-        if (t == "oled" || t == "black") {
-            bg = "#000000"; side = "#050507"; card = "#0a0a0d"; border = "#1f1f26";
-            btnBg = "#111116"; btnHover = "#1a1a22"; accent = "#ffffff";
+        if (t == "light") {
+            bg = "#f8f9fb"; side = "#eef0f4"; card = "#ffffff"; bd = "#d4d4dc";
+            btnBg = "#f1f2f6"; btnHv = "#e4e6ee"; text = "#18181b"; muted = "#52525b"; acc = "#2563eb";
+        } else if (t == "oled" || t == "black") {
+            bg = "#000000"; side = "#050507"; card = "#0a0a0d"; bd = "#1f1f26";
+            btnBg = "#111116"; btnHv = "#1a1a22"; acc = "#ffffff";
         } else if (t == "midnight" || t == "slate") {
-            bg = "#090d16"; side = "#0d1321"; card = "#111827"; border = "#1f2937";
-            btnBg = "#1e293b"; btnHover = "#273549"; accent = "#94a3b8";
+            bg = "#090d16"; side = "#0d1321"; card = "#111827"; bd = "#1f2937";
+            btnBg = "#1e293b"; btnHv = "#273549"; acc = "#94a3b8";
         } else if (t == "terminal" || t == "hacker") {
-            bg = "#050806"; side = "#080d0a"; card = "#0c140f"; border = "#1a3022";
-            btnBg = "#101f16"; btnHover = "#182e21"; text = "#d1fae5"; muted = "#6ee7b7"; accent = "#4ade80";
+            bg = "#050806"; side = "#080d0a"; card = "#0c140f"; bd = "#1a3022";
+            btnBg = "#101f16"; btnHv = "#182e21"; text = "#d1fae5"; muted = "#6ee7b7"; acc = "#4ade80";
         }
 
-        QString qss = QString(R"(
-            QWidget#tos_root { background-color: %1; color: %7; font-family: "Inter", "Segoe UI", sans-serif; font-size: 13px; }
+        appendStyleSheet(QString(R"(
+            QWidget#tos_root { background-color: %1; color: %7; font-size: 13px; }
             QFrame#tos_sidebar { background-color: %2; border-right: 1px solid %4; }
             QFrame[tosCard="true"] { background-color: %3; border: 1px solid %4; border-radius: 10px; }
             QFrame#tos_divider { background-color: %4; margin: 4px 0px; }
             QPushButton { background-color: %5; color: %7; border: 1px solid %4; border-radius: 7px; padding: 8px 12px; font-weight: 600; }
-            QPushButton:hover { background-color: %6; border-color: #52525b; }
+            QPushButton:hover { background-color: %6; border-color: %9; }
             QPushButton:pressed { background-color: %2; border-color: %9; }
             QPushButton[tosNav="true"] { background-color: transparent; color: %8; border: 1px solid transparent; border-radius: 7px; padding: 9px 12px; text-align: left; font-weight: 500; }
             QPushButton[tosNav="true"]:hover { background-color: %5; color: %7; }
-            QPushButton[tosNav="true"]:checked { background-color: %6; color: %7; border: 1px solid #3f3f4e; font-weight: 600; }
+            QPushButton[tosNav="true"]:checked { background-color: %6; color: %7; border: 1px solid %4; font-weight: 600; }
             QLineEdit, QTextEdit, QComboBox { background-color: %2; color: %7; border: 1px solid %4; border-radius: 7px; padding: 7px 10px; }
             QLineEdit:focus, QTextEdit:focus, QComboBox:focus { border: 1px solid %9; }
             QCheckBox { color: %7; spacing: 8px; }
@@ -863,96 +869,81 @@ private:
             QProgressBar::chunk { background-color: %9; border-radius: 5px; }
             QSlider::groove:horizontal { height: 6px; background: %4; border-radius: 3px; }
             QSlider::sub-page:horizontal { background: %9; border-radius: 3px; }
-            QSlider::handle:horizontal { background: %7; border: 1px solid #52525b; width: 14px; height: 14px; margin: -4px 0; border-radius: 7px; }
-        )").arg(bg, side, card, border, btnBg, btnHover, text, muted, accent);
-
-        appendStyleSheet(qss);
+            QSlider::handle:horizontal { background: %7; border: 1px solid %4; width: 14px; height: 14px; margin: -4px 0; border-radius: 7px; }
+        )").arg(bg, side, card, bd, btnBg, btnHv, text, muted, acc));
     }
 
     void applyQuickStyle(const QString& args) {
         if (!activeWindow_) return;
-
-        QStringList tokens;
+        QStringList toks;
         static QRegularExpression tokRe("\"([^\"]*)\"|'([^']*)'|(\\S+)");
         auto it = tokRe.globalMatch(interpolate(args));
         while (it.hasNext()) {
             auto m = it.next();
-            if (!m.captured(1).isNull()) tokens.append(m.captured(1));
-            else if (!m.captured(2).isNull()) tokens.append(m.captured(2));
-            else tokens.append(m.captured(3));
+            if (!m.captured(1).isNull()) toks.append(m.captured(1));
+            else if (!m.captured(2).isNull()) toks.append(m.captured(2));
+            else toks.append(m.captured(3));
         }
-        if (tokens.size() < 2) return;
+        if (toks.size() < 2) return;
 
-        QString target = tokens[0];
-        QString selector;
-        QWidget* directWidget = nullptr;
+        QString tgt = toks[0];
+        QString sel;
+        QWidget* direct = nullptr;
 
-        if (target == "window") {
+        if (tgt == "window") {
             if (activeWindow_->objectName().isEmpty()) activeWindow_->setObjectName("tos_root");
-            selector = "QWidget#" + activeWindow_->objectName();
-        } else if (target == "sidebar") {
-            selector = "QFrame#tos_sidebar";
-        } else if (target == "cards" || target == "card") {
-            selector = "QFrame[tosCard=\"true\"]";
-        } else if (target == "nav") {
-            selector = "QPushButton[tosNav=\"true\"]";
-        } else if (target == "button" || target == "buttons") {
-            selector = "QPushButton";
-        } else if (target == "input" || target == "inputs") {
-            selector = "QLineEdit, QTextEdit, QComboBox";
-        } else if (target == "text" || target == "texts" || target == "label" || target == "labels") {
-            selector = "QLabel";
-        } else if (target == "last") {
+            sel = "QWidget#" + activeWindow_->objectName();
+        } else if (tgt == "sidebar") sel = "QFrame#tos_sidebar";
+        else if (tgt == "cards" || tgt == "card") sel = "QFrame[tosCard=\"true\"]";
+        else if (tgt == "nav") sel = "QPushButton[tosNav=\"true\"]";
+        else if (tgt == "button" || tgt == "buttons") sel = "QPushButton";
+        else if (tgt == "input" || tgt == "inputs") sel = "QLineEdit, QTextEdit, QComboBox";
+        else if (tgt == "text" || tgt == "texts" || tgt == "label" || tgt == "labels") sel = "QLabel";
+        else if (tgt == "last") {
             if (!lastWidget_) return;
-            if (lastWidget_->objectName().isEmpty()) {
-                lastWidget_->setObjectName("tos_w_" + QString::number(++widgetCounter_));
-            }
-            selector = "#" + lastWidget_->objectName();
-            directWidget = lastWidget_;
+            if (lastWidget_->objectName().isEmpty()) lastWidget_->setObjectName("tos_w_" + QString::number(++widgetCounter_));
+            sel = "#" + lastWidget_->objectName();
+            direct = lastWidget_;
         } else {
-            selector = "#" + target;
-            if (namedWidgets_.count(target)) directWidget = namedWidgets_[target];
-            else if (labels_.count(target)) directWidget = labels_[target];
-            else if (inputs_.count(target)) directWidget = inputs_[target];
-            else if (textareas_.count(target)) directWidget = textareas_[target];
-            else if (boxes_.count(target)) directWidget = boxes_[target];
+            sel = "#" + tgt;
+            if (namedWidgets_.count(tgt)) direct = namedWidgets_[tgt];
+            else if (labels_.count(tgt)) direct = labels_[tgt];
+            else if (inputs_.count(tgt)) direct = inputs_[tgt];
+            else if (textareas_.count(tgt)) direct = textareas_[tgt];
+            else if (boxes_.count(tgt)) direct = boxes_[tgt];
         }
 
-        QString rules;
-        QString hoverRules;
+        QString rules, hv;
         Qt::Alignment align = Qt::AlignLeft;
         bool hasAlign = false;
 
-        for (int i = 1; i < tokens.size(); ++i) {
-            QString key = tokens[i].toLower();
-            auto nextVal = [&]() -> QString {
-                return (i + 1 < tokens.size()) ? tokens[++i] : QString();
-            };
+        for (int i = 1; i < toks.size(); ++i) {
+            QString k = toks[i].toLower();
+            auto nv = [&]() -> QString { return (i + 1 < toks.size()) ? toks[++i] : QString(); };
 
-            if (key == "bg" || key == "background") rules += "background-color: " + nextVal() + "; ";
-            else if (key == "color") rules += "color: " + nextVal() + "; ";
-            else if (key == "size") rules += "font-size: " + withPx(nextVal()) + "; ";
-            else if (key == "font") rules += "font-family: \"" + nextVal() + "\"; ";
-            else if (key == "radius") rules += "border-radius: " + withPx(nextVal()) + "; ";
-            else if (key == "padding") rules += "padding: " + withPx(nextVal()) + "; ";
-            else if (key == "margin") rules += "margin: " + withPx(nextVal()) + "; ";
-            else if (key == "border") {
-                QString v = nextVal();
-                if (v == "none" || v == "0") rules += "border: none; ";
-                else rules += "border: 1px solid " + v + "; ";
-            } else if (key == "width") {
-                QString v = withPx(nextVal());
+            if (k == "bg" || k == "background") rules += "background-color: " + nv() + "; ";
+            else if (k == "color") rules += "color: " + nv() + "; ";
+            else if (k == "size") rules += "font-size: " + withPx(nv()) + "; ";
+            else if (k == "font") rules += "font-family: \"" + nv() + "\"; ";
+            else if (k == "radius") rules += "border-radius: " + withPx(nv()) + "; ";
+            else if (k == "padding") rules += "padding: " + withPx(nv()) + "; ";
+            else if (k == "margin") rules += "margin: " + withPx(nv()) + "; ";
+            else if (k == "border") {
+                QString v = nv();
+                rules += (v == "none" || v == "0") ? "border: none; " : ("border: 1px solid " + v + "; ");
+            } else if (k == "width") {
+                QString v = withPx(nv());
                 rules += "min-width: " + v + "; max-width: " + v + "; ";
-            } else if (key == "height") {
-                QString v = withPx(nextVal());
+            } else if (k == "height") {
+                QString v = withPx(nv());
                 rules += "min-height: " + v + "; max-height: " + v + "; ";
-            } else if (key == "bold") rules += "font-weight: bold; ";
-            else if (key == "italic") rules += "font-style: italic; ";
-            else if (key == "hover") hoverRules += "background-color: " + nextVal() + "; ";
-            else if (key == "hover-border") hoverRules += "border-color: " + nextVal() + "; ";
-            else if (key == "hover-color") hoverRules += "color: " + nextVal() + "; ";
-            else if (key == "align") {
-                QString v = nextVal().toLower();
+            } else if (k == "bold") rules += "font-weight: bold; ";
+            else if (k == "italic") rules += "font-style: italic; ";
+            else if (k == "hover") hv += "background-color: " + nv() + "; ";
+            else if (k == "hover-border") hv += "border-color: " + nv() + "; ";
+            else if (k == "hover-color") hv += "color: " + nv() + "; ";
+            else if (k == "align") {
+                QString v = nv().toLower();
                 hasAlign = true;
                 if (v == "center") align = Qt::AlignCenter;
                 else if (v == "right") align = Qt::AlignRight | Qt::AlignVCenter;
@@ -960,13 +951,12 @@ private:
             }
         }
 
-        if (hasAlign && directWidget) {
-            if (auto* lbl = qobject_cast<QLabel*>(directWidget)) lbl->setAlignment(align);
-            else if (auto* ed = qobject_cast<QLineEdit*>(directWidget)) ed->setAlignment(align);
+        if (hasAlign && direct) {
+            if (auto* l = qobject_cast<QLabel*>(direct)) l->setAlignment(align);
+            else if (auto* ed = qobject_cast<QLineEdit*>(direct)) ed->setAlignment(align);
         }
-
-        if (!rules.isEmpty()) quickStyleMap_[selector] = rules;
-        if (!hoverRules.isEmpty()) quickStyleMap_[selector + ":hover"] = hoverRules;
+        if (!rules.isEmpty()) quickStyleMap_[sel] = rules;
+        if (!hv.isEmpty()) quickStyleMap_[sel + ":hover"] = hv;
         refreshStyleSheet();
     }
 
@@ -974,90 +964,95 @@ private:
         for (int i = start; i < end; ++i) {
             if (flow_ != Flow::None) return true;
             if (++stepCount_ > kMaxSteps) {
-                emitPrint("[TLang] Stopped: step limit reached.");
+                emitPrint("[TLang] Step limit reached.");
                 return false;
             }
 
             const QString& line = lines_[i];
             if (line == "}") continue;
-
             if (line == "break") { flow_ = Flow::Break; return true; }
             if (line == "continue") { flow_ = Flow::Continue; return true; }
             if (line == "return") { returnVal_.clear(); flow_ = Flow::Return; return true; }
-            if (line.startsWith("return ")) {
-                returnVal_ = evalExpr(line.mid(7));
-                flow_ = Flow::Return;
-                return true;
-            }
+            if (line.startsWith("return ")) { returnVal_ = evalExpr(line.mid(7)); flow_ = Flow::Return; return true; }
 
-            if (line.startsWith("theme ")) {
-                applyBuiltInTheme(line.mid(6));
-                continue;
-            }
+            if (line.startsWith("theme ")) { applyBuiltInTheme(line.mid(6)); continue; }
 
             if (line == "css {") {
-                int closeIdx = findMatchingCssBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for css block."); return false; }
-                QString rawCss;
-                for (int c = i + 1; c < closeIdx; ++c) rawCss += lines_[c] + "\n";
-                appendStyleSheet(interpolate(rawCss));
-                i = closeIdx;
+                int cl = findMatchingCssBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for css block."); return false; }
+                QString css;
+                for (int c = i + 1; c < cl; ++c) css += lines_[c] + "\n";
+                appendStyleSheet(interpolate(css));
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("copy ")) {
-                QString text = evalExpr(line.mid(5));
-                if (auto* cb = QApplication::clipboard()) cb->setText(text);
+                if (auto* cb = QApplication::clipboard()) cb->setText(evalExpr(line.mid(5)));
                 continue;
             }
 
             if (line.startsWith("pick color into ")) {
-                QString varName = line.mid(16).trimmed();
-                QColor initial = QColor(vars_.count(varName) ? vars_[varName] : "#18181b");
-                if (!initial.isValid()) initial = QColor("#18181b");
-                QColor chosen = QColorDialog::getColor(initial, activeWindow_, "Pick Color");
+                if (!allowModalDialog()) continue;
+                inModal_ = true;
+                QString vn = line.mid(16).trimmed();
+                QColor init(vars_.count(vn) ? vars_[vn] : "#18181b");
+                if (!init.isValid()) init = QColor("#18181b");
+                QColor chosen = QColorDialog::getColor(init, activeWindow_, "Pick Color");
+                inModal_ = false;
                 if (chosen.isValid()) {
-                    QString hex = chosen.name(QColor::HexRgb).toUpper();
-                    setVar(varName, hex);
-                    setVar(varName + "_r", QString::number(chosen.red()));
-                    setVar(varName + "_g", QString::number(chosen.green()));
-                    setVar(varName + "_b", QString::number(chosen.blue()));
+                    setVar(vn, chosen.name(QColor::HexRgb).toUpper());
+                    setVar(vn + "_r", QString::number(chosen.red()));
+                    setVar(vn + "_g", QString::number(chosen.green()));
+                    setVar(vn + "_b", QString::number(chosen.blue()));
                 }
                 continue;
             }
 
             if (line.startsWith("clear ")) {
-                QString name = line.mid(6).trimmed();
-                setVar(name, "");
-                if (lists_.count(name)) lists_[name].clear();
+                QString n = line.mid(6).trimmed();
+                setVar(n, "");
+                if (lists_.count(n)) lists_[n].clear();
                 continue;
             }
 
             if (line.startsWith("alert ")) {
+                if (!allowModalDialog()) continue;
                 QStringList parts = splitArgs(line.mid(6));
-                if (parts.size() >= 2) {
-                    QMessageBox::information(activeWindow_, evalExpr(parts[0]), evalExpr(parts[1]));
+                QString title = (parts.size() >= 2) ? sanitizeSingleLine(evalExpr(parts[0]), 64) : "T OS";
+                QString msg = (parts.size() >= 2) ? evalExpr(parts[1]) : evalExpr(line.mid(6));
+                inModal_ = true;
+                if (msg.size() > 240 || msg.count('\n') > 5) {
+                    showScrollableAlert(title, msg);
                 } else {
-                    QMessageBox::information(activeWindow_, "T OS", evalExpr(line.mid(6)));
+                    QMessageBox::information(activeWindow_, title, clampDialogText(msg));
                 }
+                inModal_ = false;
                 continue;
             }
             if (line.startsWith("confirm ")) {
                 QString rest = line.mid(8).trimmed();
-                QString varName = rest.section(' ', 0, 0);
-                QString question = evalExpr(rest.mid(varName.size()).trimmed());
-                auto ans = QMessageBox::question(activeWindow_, "Confirm", question);
-                setVar(varName, (ans == QMessageBox::Yes) ? "yes" : "no");
+                QString vn = rest.section(' ', 0, 0);
+                if (!allowModalDialog()) { setVar(vn, "no"); continue; }
+                QString q = clampDialogText(evalExpr(rest.mid(vn.size()).trimmed()));
+                inModal_ = true;
+                auto ans = QMessageBox::question(activeWindow_, "Confirm", q,
+                                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                inModal_ = false;
+                setVar(vn, (ans == QMessageBox::Yes) ? "yes" : "no");
                 continue;
             }
             if (line.startsWith("prompt ")) {
+                if (!allowModalDialog()) continue;
                 QString rest = line.mid(7).trimmed();
-                QString varName = rest.section(' ', 0, 0);
-                QString label = evalExpr(rest.mid(varName.size()).trimmed());
+                QString vn = rest.section(' ', 0, 0);
+                QString lbl = clampDialogText(evalExpr(rest.mid(vn.size()).trimmed()), 200, 4, 48);
                 bool ok = false;
-                QString def = vars_.count(varName) ? vars_[varName] : QString();
-                QString val = QInputDialog::getText(activeWindow_, "Input", label, QLineEdit::Normal, def, &ok);
-                if (ok) setVar(varName, val);
+                QString def = vars_.count(vn) ? vars_[vn] : QString();
+                inModal_ = true;
+                QString val = QInputDialog::getText(activeWindow_, "Input", lbl, QLineEdit::Normal, def, &ok);
+                inModal_ = false;
+                if (ok) setVar(vn, val);
                 continue;
             }
 
@@ -1082,32 +1077,30 @@ private:
                 continue;
             }
             if (line.startsWith("title ") && activeWindow_) {
-                activeWindow_->setWindowTitle(evalExpr(line.mid(6)));
+                activeWindow_->setWindowTitle(sanitizeSingleLine(evalExpr(line.mid(6)), 64));
                 continue;
             }
 
-            if (line == "stop timers") {
-                stopAllTimers();
-                continue;
-            }
+            if (line == "stop timers") { stopAllTimers(); continue; }
             if ((line.startsWith("every ") || line.startsWith("after ")) && line.endsWith('{')) {
-                bool isRepeat = line.startsWith("every ");
-                int ms = std::max(16, evalExpr(line.mid(6, line.size() - 7)).toInt());
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for timer block."); return false; }
+                bool rep = line.startsWith("every ");
+                int ms = std::max(50, evalExpr(line.mid(6, line.size() - 7)).toInt());
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for timer."); return false; }
 
-                auto* timer = new QTimer(activeWindow_);
-                timer->setSingleShot(!isRepeat);
-                timer->setInterval(ms);
-                auto self = shared_from_this();
-                int blockStart = i + 1;
-                int blockEnd = closeIdx;
-                QObject::connect(timer, &QTimer::timeout, [self, blockStart, blockEnd]() {
-                    self->callBlock(blockStart, blockEnd);
-                });
-                timers_.push_back(timer);
-                timer->start();
-                i = closeIdx;
+                if (static_cast<int>(timers_.size()) < kMaxTimers) {
+                    auto* tm = new QTimer(activeWindow_);
+                    tm->setSingleShot(!rep);
+                    tm->setInterval(ms);
+                    auto self = shared_from_this();
+                    int bs = i + 1, be = cl;
+                    QObject::connect(tm, &QTimer::timeout, [self, bs, be]() { self->callBlock(bs, be); });
+                    timers_.push_back(tm);
+                    tm->start();
+                } else {
+                    emitPrint("[TLang] Timer limit reached.");
+                }
+                i = cl;
                 continue;
             }
 
@@ -1117,277 +1110,235 @@ private:
                 QString init = rest.mid(name.size()).trimmed();
                 QStringList items;
                 if (!init.isEmpty()) {
-                    for (const QString& it : splitArgs(stripQuotes(init))) {
-                        items.append(evalExpr(it));
-                    }
+                    for (const QString& it : splitArgs(stripQuotes(init))) items.append(evalExpr(it));
                 }
                 lists_[name] = items;
                 continue;
             }
             if (line.startsWith("push ") && line.contains(" to ")) {
-                QString body = line.mid(5);
-                int idx = body.lastIndexOf(" to ");
-                QString val = evalExpr(body.left(idx));
-                QString name = body.mid(idx + 4).trimmed();
-                lists_[name].append(val);
+                QString b = line.mid(5);
+                int idx = b.lastIndexOf(" to ");
+                lists_[b.mid(idx + 4).trimmed()].append(evalExpr(b.left(idx)));
                 continue;
             }
             if (line.startsWith("pop ")) {
-                QString body = line.mid(4).trimmed();
-                QString name = body;
-                QString outVar;
-                if (body.contains(" into ")) {
-                    int idx = body.indexOf(" into ");
-                    name = body.left(idx).trimmed();
-                    outVar = body.mid(idx + 6).trimmed();
+                QString b = line.mid(4).trimmed();
+                QString name = b, outVar;
+                if (b.contains(" into ")) {
+                    int idx = b.indexOf(" into ");
+                    name = b.left(idx).trimmed();
+                    outVar = b.mid(idx + 6).trimmed();
                 }
-                QString val;
-                if (lists_.count(name) && !lists_[name].isEmpty()) {
-                    val = lists_[name].takeLast();
-                }
+                QString val = (lists_.count(name) && !lists_[name].isEmpty()) ? lists_[name].takeLast() : QString();
                 if (!outVar.isEmpty()) setVar(outVar, val);
                 continue;
             }
             if (line.startsWith("get ") && line.contains(" into ")) {
-                QString body = line.mid(4);
-                int idx = body.lastIndexOf(" into ");
-                QStringList lhs = body.left(idx).trimmed().split(' ', Qt::SkipEmptyParts);
-                QString outVar = body.mid(idx + 6).trimmed();
+                QString b = line.mid(4);
+                int idx = b.lastIndexOf(" into ");
+                QStringList lhs = b.left(idx).trimmed().split(' ', Qt::SkipEmptyParts);
+                QString outVar = b.mid(idx + 6).trimmed();
                 if (lhs.size() >= 2) {
-                    QString name = lhs[0];
                     int pos = evalExpr(lhs[1]).toInt();
-                    QString val = (lists_.count(name) && pos >= 0 && pos < lists_[name].size())
-                                  ? lists_[name][pos] : QString();
+                    QString val = (lists_.count(lhs[0]) && pos >= 0 && pos < lists_[lhs[0]].size()) ? lists_[lhs[0]][pos] : QString();
                     setVar(outVar, val);
                 }
                 continue;
             }
             if (line.startsWith("setitem ") && line.contains(" to ")) {
-                QString body = line.mid(8);
-                int idx = body.indexOf(" to ");
-                QStringList lhs = body.left(idx).trimmed().split(' ', Qt::SkipEmptyParts);
-                QString val = evalExpr(body.mid(idx + 4));
+                QString b = line.mid(8);
+                int idx = b.indexOf(" to ");
+                QStringList lhs = b.left(idx).trimmed().split(' ', Qt::SkipEmptyParts);
+                QString val = evalExpr(b.mid(idx + 4));
                 if (lhs.size() >= 2) {
-                    QString name = lhs[0];
                     int pos = evalExpr(lhs[1]).toInt();
-                    if (lists_.count(name) && pos >= 0 && pos < lists_[name].size()) {
-                        lists_[name][pos] = val;
-                    }
+                    if (lists_.count(lhs[0]) && pos >= 0 && pos < lists_[lhs[0]].size()) lists_[lhs[0]][pos] = val;
                 }
                 continue;
             }
             if (line.startsWith("listlen ") && line.contains(" into ")) {
-                QString body = line.mid(8);
-                int idx = body.indexOf(" into ");
-                QString name = body.left(idx).trimmed();
-                QString outVar = body.mid(idx + 6).trimmed();
-                setVar(outVar, QString::number(lists_.count(name) ? lists_[name].size() : 0));
+                QString b = line.mid(8);
+                int idx = b.indexOf(" into ");
+                QString name = b.left(idx).trimmed();
+                setVar(b.mid(idx + 6).trimmed(), QString::number(lists_.count(name) ? lists_[name].size() : 0));
                 continue;
             }
             if (line.startsWith("join ") && line.contains(" into ")) {
-                QString body = line.mid(5);
-                int idx = body.lastIndexOf(" into ");
-                QString lhs = body.left(idx).trimmed();
-                QString outVar = body.mid(idx + 6).trimmed();
+                QString b = line.mid(5);
+                int idx = b.lastIndexOf(" into ");
+                QString lhs = b.left(idx).trimmed();
                 QString name = lhs.section(' ', 0, 0);
                 QString sep = stripQuotes(lhs.mid(name.size()).trimmed());
-                setVar(outVar, lists_.count(name) ? lists_[name].join(sep) : QString());
+                setVar(b.mid(idx + 6).trimmed(), lists_.count(name) ? lists_[name].join(sep) : QString());
                 continue;
             }
             if (line.startsWith("split ") && line.contains(" into ")) {
-                QString body = line.mid(6);
-                int idx = body.lastIndexOf(" into ");
-                QStringList args = splitArgs(body.left(idx).trimmed());
-                QString listName = body.mid(idx + 6).trimmed();
+                QString b = line.mid(6);
+                int idx = b.lastIndexOf(" into ");
+                QStringList args = splitArgs(b.left(idx).trimmed());
                 if (args.size() >= 2) {
-                    lists_[listName] = evalExpr(args[0]).split(evalExpr(args[1]), Qt::SkipEmptyParts);
+                    lists_[b.mid(idx + 6).trimmed()] = evalExpr(args[0]).split(evalExpr(args[1]), Qt::SkipEmptyParts);
                 }
                 continue;
             }
 
             if (line == "scroll {") {
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for scroll block."); return false; }
-                if (auto* parentLayout = currentLayout()) {
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for scroll."); return false; }
+                if (auto* pl = currentLayout()) {
                     auto* sc = new QScrollArea();
                     sc->setWidgetResizable(true);
                     sc->setFrameShape(QFrame::NoFrame);
                     sc->setStyleSheet("QScrollArea { background: transparent; border: none; }");
                     auto* inner = new QWidget(sc);
                     inner->setStyleSheet("background: transparent;");
-                    auto* ilay = new QVBoxLayout(inner);
-                    ilay->setContentsMargins(0, 0, 4, 0);
-                    ilay->setSpacing(parentLayout->spacing());
+                    auto* il = new QVBoxLayout(inner);
+                    il->setContentsMargins(0, 0, 4, 0);
+                    il->setSpacing(pl->spacing());
                     sc->setWidget(inner);
-                    parentLayout->addWidget(sc, 1);
+                    pl->addWidget(sc, 1);
                     lastWidget_ = sc;
-
-                    layoutStack_.push_back(ilay);
-                    bool ok = execRange(i + 1, closeIdx);
+                    layoutStack_.push_back(il);
+                    bool ok = execRange(i + 1, cl);
                     layoutStack_.pop_back();
                     if (!ok) return false;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line == "row {") {
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for row block."); return false; }
-                if (auto* parentLayout = currentLayout()) {
-                    auto* rowLayout = new QHBoxLayout();
-                    rowLayout->setSpacing(parentLayout->spacing());
-                    rowLayout->setContentsMargins(0, 0, 0, 0);
-                    parentLayout->addLayout(rowLayout);
-                    layoutStack_.push_back(rowLayout);
-                    bool ok = execRange(i + 1, closeIdx);
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for row."); return false; }
+                if (auto* pl = currentLayout()) {
+                    auto* rl = new QHBoxLayout();
+                    rl->setSpacing(pl->spacing());
+                    rl->setContentsMargins(0, 0, 0, 0);
+                    pl->addLayout(rl);
+                    layoutStack_.push_back(rl);
+                    bool ok = execRange(i + 1, cl);
                     layoutStack_.pop_back();
                     if (!ok) return false;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if ((line == "col {" || line.startsWith("col ") ||
                  line == "sidebar {" || line.startsWith("sidebar ")) && line.endsWith('{')) {
-                bool isSidebar = line.startsWith("sidebar");
-                QString arg = line.mid(isSidebar ? 7 : 3, line.size() - (isSidebar ? 8 : 4)).trimmed();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for col/sidebar block."); return false; }
-
-                if (auto* parentLayout = currentLayout()) {
-                    auto* frame = new QFrame();
-                    frame->setFrameShape(QFrame::NoFrame);
-                    frame->setAttribute(Qt::WA_StyledBackground, true);
-                    if (isSidebar) frame->setObjectName("tos_sidebar");
+                bool sb = line.startsWith("sidebar");
+                QString arg = line.mid(sb ? 7 : 3, line.size() - (sb ? 8 : 4)).trimmed();
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for col/sidebar."); return false; }
+                if (auto* pl = currentLayout()) {
+                    auto* fr = new QFrame();
+                    fr->setFrameShape(QFrame::NoFrame);
+                    fr->setAttribute(Qt::WA_StyledBackground, true);
+                    if (sb) fr->setObjectName("tos_sidebar");
                     if (!arg.isEmpty()) {
                         bool okW = false;
                         int w = arg.toInt(&okW);
-                        if (okW && w > 0) frame->setFixedWidth(w);
-                        else if (!isSidebar) registerWidget(arg, frame);
+                        if (okW && w > 0) fr->setFixedWidth(qBound(40, w, 800));
+                        else if (!sb) registerWidget(arg, fr);
                     }
-                    auto* vlay = new QVBoxLayout(frame);
-                    vlay->setContentsMargins(isSidebar ? 10 : 0, isSidebar ? 12 : 0,
-                                             isSidebar ? 10 : 0, isSidebar ? 12 : 0);
-                    vlay->setSpacing(6);
-                    parentLayout->addWidget(frame);
-                    lastWidget_ = frame;
-
-                    layoutStack_.push_back(vlay);
-                    bool ok = execRange(i + 1, closeIdx);
+                    auto* vl = new QVBoxLayout(fr);
+                    vl->setContentsMargins(sb ? 10 : 0, sb ? 12 : 0, sb ? 10 : 0, sb ? 12 : 0);
+                    vl->setSpacing(6);
+                    pl->addWidget(fr);
+                    lastWidget_ = fr;
+                    layoutStack_.push_back(vl);
+                    bool ok = execRange(i + 1, cl);
                     layoutStack_.pop_back();
                     if (!ok) return false;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if ((line == "card {" || line.startsWith("card ")) && line.endsWith('{')) {
                 QString name = line.mid(4, line.size() - 5).trimmed();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for card block."); return false; }
-
-                if (auto* parentLayout = currentLayout()) {
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for card."); return false; }
+                if (auto* pl = currentLayout()) {
                     auto* card = new QFrame();
                     card->setFrameShape(QFrame::NoFrame);
                     card->setAttribute(Qt::WA_StyledBackground, true);
                     card->setProperty("tosCard", true);
-                    if (!name.isEmpty()) {
-                        boxes_[name] = card;
-                        registerWidget(name, card);
-                    } else {
-                        lastWidget_ = card;
-                    }
+                    if (!name.isEmpty()) { boxes_[name] = card; registerWidget(name, card); }
+                    else lastWidget_ = card;
                     auto* clay = new QVBoxLayout(card);
                     clay->setContentsMargins(14, 12, 14, 12);
                     clay->setSpacing(8);
-                    parentLayout->addWidget(card);
-
+                    pl->addWidget(card);
                     layoutStack_.push_back(clay);
-                    bool ok = execRange(i + 1, closeIdx);
+                    bool ok = execRange(i + 1, cl);
                     layoutStack_.pop_back();
                     if (!ok) return false;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line == "pages {") {
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for pages block."); return false; }
-                if (auto* parentLayout = currentLayout()) {
-                    auto* stack = new QStackedWidget();
-                    stack->setObjectName("tos_pages");
-                    stack->setAttribute(Qt::WA_StyledBackground, true);
-                    parentLayout->addWidget(stack, 1);
-                    activeStack_ = stack;
-                    lastWidget_ = stack;
-
-                    bool ok = execRange(i + 1, closeIdx);
-                    if (!ok) return false;
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for pages."); return false; }
+                if (auto* pl = currentLayout()) {
+                    auto* st = new QStackedWidget();
+                    st->setObjectName("tos_pages");
+                    st->setAttribute(Qt::WA_StyledBackground, true);
+                    pl->addWidget(st, 1);
+                    activeStack_ = st;
+                    lastWidget_ = st;
+                    if (!execRange(i + 1, cl)) return false;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("page ") && line.endsWith('{')) {
-                QString pageId = line.mid(5, line.size() - 6).trimmed();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for page: " + pageId); return false; }
+                QString pid = line.mid(5, line.size() - 6).trimmed();
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for page: " + pid); return false; }
                 if (activeStack_) {
-                    auto* pageWidget = new QWidget();
-                    pageWidget->setObjectName("page_" + pageId);
-                    pageWidget->setAttribute(Qt::WA_StyledBackground, true);
-                    auto* play = new QVBoxLayout(pageWidget);
-                    play->setContentsMargins(16, 14, 16, 14);
-                    play->setSpacing(10);
-
-                    int idx = activeStack_->addWidget(pageWidget);
-                    pageIndices_[pageId] = idx;
-                    if (idx == 0 && navButtons_.count(pageId) && navButtons_[pageId]) {
-                        navButtons_[pageId]->setChecked(true);
-                    }
-
-                    layoutStack_.push_back(play);
-                    bool ok = execRange(i + 1, closeIdx);
+                    auto* pw = new QWidget();
+                    pw->setObjectName("page_" + pid);
+                    pw->setAttribute(Qt::WA_StyledBackground, true);
+                    auto* pl = new QVBoxLayout(pw);
+                    pl->setContentsMargins(16, 14, 16, 14);
+                    pl->setSpacing(10);
+                    int idx = activeStack_->addWidget(pw);
+                    pageIndices_[pid] = idx;
+                    if (idx == 0 && navButtons_.count(pid) && navButtons_[pid]) navButtons_[pid]->setChecked(true);
+                    layoutStack_.push_back(pl);
+                    bool ok = execRange(i + 1, cl);
                     layoutStack_.pop_back();
                     if (!ok) return false;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("nav ") && line.contains("->") && currentLayout()) {
-                QString body = line.mid(4);
-                int arrow = body.indexOf("->");
-                QString label = stripQuotes(body.left(arrow).trimmed());
-                QString pageId = body.mid(arrow + 2).trimmed();
+                QString b = line.mid(4);
+                int arr = b.indexOf("->");
+                QString lbl = stripQuotes(b.left(arr).trimmed());
+                QString pid = b.mid(arr + 2).trimmed();
 
-                auto* btn = new QPushButton(label);
+                auto* btn = new QPushButton(lbl);
                 btn->setCursor(Qt::PointingHandCursor);
                 btn->setCheckable(true);
                 btn->setProperty("tosNav", true);
                 if (navButtons_.empty()) btn->setChecked(true);
-                navButtons_[pageId] = btn;
-
+                navButtons_[pid] = btn;
                 auto self = shared_from_this();
-                QObject::connect(btn, &QPushButton::clicked, [self, pageId]() {
-                    self->switchPage(pageId);
-                });
+                QObject::connect(btn, &QPushButton::clicked, [self, pid]() { self->switchPage(pid); });
                 currentLayout()->addWidget(btn);
                 lastWidget_ = btn;
                 continue;
             }
 
-            if (line.startsWith("goto ")) {
-                switchPage(line.mid(5).trimmed());
-                continue;
-            }
-
-            if (line == "spacer" && currentLayout()) {
-                currentLayout()->addStretch(1);
-                continue;
-            }
+            if (line.startsWith("goto ")) { switchPage(line.mid(5).trimmed()); continue; }
+            if (line == "spacer" && currentLayout()) { currentLayout()->addStretch(1); continue; }
             if (line == "divider" && currentLayout()) {
                 auto* div = new QFrame();
                 div->setObjectName("tos_divider");
@@ -1401,14 +1352,12 @@ private:
             if (line.startsWith("add box ") && currentLayout()) {
                 QStringList parts = line.mid(8).split(' ', Qt::SkipEmptyParts);
                 if (!parts.isEmpty()) {
-                    QString name = parts[0];
                     auto* box = new QFrame();
                     box->setFrameShape(QFrame::NoFrame);
                     box->setAttribute(Qt::WA_StyledBackground, true);
-                    int h = (parts.size() >= 2) ? parts[1].toInt() : 64;
-                    box->setMinimumHeight(h);
-                    boxes_[name] = box;
-                    registerWidget(name, box);
+                    box->setMinimumHeight(qBound(1, parts.size() >= 2 ? parts[1].toInt() : 64, 800));
+                    boxes_[parts[0]] = box;
+                    registerWidget(parts[0], box);
                     currentLayout()->addWidget(box);
                 }
                 continue;
@@ -1417,15 +1366,14 @@ private:
             if (line.startsWith("add progress ") && currentLayout()) {
                 QStringList parts = line.mid(13).split(' ', Qt::SkipEmptyParts);
                 if (!parts.isEmpty()) {
-                    QString name = parts[0];
-                    int maxV = (parts.size() >= 2) ? evalExpr(parts[1]).toInt() : 100;
-                    int initV = (parts.size() >= 3) ? evalExpr(parts[2]).toInt() : 0;
+                    int maxV = std::max(1, parts.size() >= 2 ? evalExpr(parts[1]).toInt() : 100);
+                    int initV = qBound(0, parts.size() >= 3 ? evalExpr(parts[2]).toInt() : 0, maxV);
                     auto* bar = new QProgressBar();
-                    bar->setRange(0, std::max(1, maxV));
-                    bar->setValue(qBound(0, initV, std::max(1, maxV)));
-                    progressBars_[name] = bar;
-                    vars_[name] = QString::number(bar->value());
-                    registerWidget(name, bar);
+                    bar->setRange(0, maxV);
+                    bar->setValue(initV);
+                    progressBars_[parts[0]] = bar;
+                    vars_[parts[0]] = QString::number(initV);
+                    registerWidget(parts[0], bar);
                     currentLayout()->addWidget(bar);
                 }
                 continue;
@@ -1444,16 +1392,14 @@ private:
                     else parts.append(m.captured(3));
                 }
                 if (!parts.isEmpty()) {
-                    QString imgPath = safePath(interpolate(parts[0]));
-                    int w = (parts.size() >= 2) ? parts[1].toInt() : 200;
-                    int h = (parts.size() >= 3) ? parts[2].toInt() : 140;
+                    QString p = safePath(interpolate(parts[0]));
+                    int w = qBound(16, parts.size() >= 2 ? parts[1].toInt() : 200, 1200);
+                    int h = qBound(16, parts.size() >= 3 ? parts[2].toInt() : 140, 900);
                     auto* lbl = new QLabel();
                     lbl->setAlignment(Qt::AlignCenter);
-                    if (!imgPath.isEmpty() && QFileInfo::exists(imgPath)) {
-                        QPixmap pm(imgPath);
-                        if (!pm.isNull()) {
-                            lbl->setPixmap(pm.scaled(w, h, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-                        }
+                    if (!p.isEmpty() && QFileInfo::exists(p)) {
+                        QPixmap pm(p);
+                        if (!pm.isNull()) lbl->setPixmap(pm.scaled(w, h, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                     }
                     labels_[name] = lbl;
                     registerWidget(name, lbl);
@@ -1464,71 +1410,59 @@ private:
 
             if (line.startsWith("add checkbox ") && line.endsWith('{')) {
                 QString rest = line.mid(13, line.size() - 14).trimmed();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for checkbox."); return false; }
-
-                QString varName = rest.section(' ', 0, 0);
-                QString label = stripQuotes(rest.mid(varName.size()).trimmed());
-                if (label.isEmpty()) label = varName;
-
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for checkbox."); return false; }
+                QString vn = rest.section(' ', 0, 0);
+                QString lbl = stripQuotes(rest.mid(vn.size()).trimmed());
+                if (lbl.isEmpty()) lbl = vn;
                 if (currentLayout()) {
-                    auto* cb = new QCheckBox(label);
+                    auto* cb = new QCheckBox(lbl);
                     cb->setCursor(Qt::PointingHandCursor);
-                    checkboxes_[varName] = cb;
-                    vars_[varName] = "no";
-                    registerWidget(varName, cb);
-
+                    checkboxes_[vn] = cb;
+                    vars_[vn] = "no";
+                    registerWidget(vn, cb);
                     auto self = shared_from_this();
-                    int blockStart = i + 1;
-                    int blockEnd = closeIdx;
-                    QObject::connect(cb, &QCheckBox::toggled, [self, varName, blockStart, blockEnd](bool checked) {
-                        self->vars_[varName] = checked ? "yes" : "no";
-                        self->callBlock(blockStart, blockEnd);
+                    int bs = i + 1, be = cl;
+                    QObject::connect(cb, &QCheckBox::toggled, [self, vn, bs, be](bool chk) {
+                        self->vars_[vn] = chk ? "yes" : "no";
+                        self->callBlock(bs, be);
                     });
                     currentLayout()->addWidget(cb);
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("add dropdown ") && line.endsWith('{')) {
                 QString rest = line.mid(13, line.size() - 14).trimmed();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for dropdown."); return false; }
-
-                QString varName = rest.section(' ', 0, 0);
-                QString optsRaw = stripQuotes(rest.mid(varName.size()).trimmed());
-
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for dropdown."); return false; }
+                QString vn = rest.section(' ', 0, 0);
+                QString opts = stripQuotes(rest.mid(vn.size()).trimmed());
                 if (currentLayout()) {
                     auto* dd = new QComboBox();
                     dd->setCursor(Qt::PointingHandCursor);
-                    for (QString opt : optsRaw.split(',', Qt::SkipEmptyParts)) {
-                        dd->addItem(opt.trimmed());
-                    }
-                    dropdowns_[varName] = dd;
-                    vars_[varName] = dd->currentText();
-                    registerWidget(varName, dd);
-
+                    for (QString o : opts.split(',', Qt::SkipEmptyParts)) dd->addItem(o.trimmed());
+                    dropdowns_[vn] = dd;
+                    vars_[vn] = dd->currentText();
+                    registerWidget(vn, dd);
                     auto self = shared_from_this();
-                    int blockStart = i + 1;
-                    int blockEnd = closeIdx;
-                    QObject::connect(dd, &QComboBox::currentTextChanged, [self, varName, blockStart, blockEnd](const QString& txt) {
-                        self->vars_[varName] = txt;
-                        self->callBlock(blockStart, blockEnd);
+                    int bs = i + 1, be = cl;
+                    QObject::connect(dd, &QComboBox::currentTextChanged, [self, vn, bs, be](const QString& txt) {
+                        self->vars_[vn] = txt;
+                        self->callBlock(bs, be);
                     });
                     currentLayout()->addWidget(dd);
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("to ") && line.endsWith('{')) {
                 QString sig = line.mid(3, line.size() - 4).trimmed();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for action: " + sig); return false; }
-                FuncDef fd;
-                fd.start = i + 1;
-                fd.end = closeIdx;
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for action: " + sig); return false; }
+                FuncDef fd{i + 1, cl, {}};
                 QString name = sig;
                 int lp = sig.indexOf('(');
                 if (lp > 0 && sig.endsWith(')')) {
@@ -1538,302 +1472,249 @@ private:
                     }
                 }
                 funcs_[name] = fd;
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("add slider ") && line.endsWith('{')) {
-                QString header = line.mid(11, line.size() - 12).trimmed();
-                QStringList parts = header.split(' ', Qt::SkipEmptyParts);
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for slider block."); return false; }
-
+                QStringList parts = line.mid(11, line.size() - 12).trimmed().split(' ', Qt::SkipEmptyParts);
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for slider."); return false; }
                 if (parts.size() >= 3 && currentLayout()) {
-                    QString varName = parts[0];
-                    int minV = parts[1].toInt();
-                    int maxV = parts[2].toInt();
-                    int initV = (parts.size() >= 4) ? resolveOperand(parts[3]).toInt() : minV;
-
+                    QString vn = parts[0];
+                    int lo = parts[1].toInt(), hi = parts[2].toInt();
+                    int init = (parts.size() >= 4) ? resolveOperand(parts[3]).toInt() : lo;
                     auto* sl = new QSlider(Qt::Horizontal);
-                    sl->setRange(minV, maxV);
-                    sl->setValue(initV);
+                    sl->setRange(lo, hi);
+                    sl->setValue(init);
                     sl->setCursor(Qt::PointingHandCursor);
-                    sliders_[varName] = sl;
-                    vars_[varName] = QString::number(initV);
-                    registerWidget(varName, sl);
-
+                    sliders_[vn] = sl;
+                    vars_[vn] = QString::number(init);
+                    registerWidget(vn, sl);
                     auto self = shared_from_this();
-                    int blockStart = i + 1;
-                    int blockEnd = closeIdx;
-                    QObject::connect(sl, &QSlider::valueChanged, [self, varName, blockStart, blockEnd](int v) {
-                        self->vars_[varName] = QString::number(v);
-                        self->callBlock(blockStart, blockEnd);
+                    int bs = i + 1, be = cl;
+                    QObject::connect(sl, &QSlider::valueChanged, [self, vn, bs, be](int v) {
+                        self->vars_[vn] = QString::number(v);
+                        self->callBlock(bs, be);
                     });
                     currentLayout()->addWidget(sl);
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("add button ") && line.endsWith('{')) {
-                QString label = stripQuotes(line.mid(11, line.size() - 12).trimmed());
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for button: " + label); return false; }
-
-                if (auto* layout = currentLayout()) {
-                    auto* btn = new QPushButton(label);
+                QString lbl = stripQuotes(line.mid(11, line.size() - 12).trimmed());
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for button."); return false; }
+                if (auto* pl = currentLayout()) {
+                    auto* btn = new QPushButton(lbl);
                     btn->setCursor(Qt::PointingHandCursor);
                     auto self = shared_from_this();
-                    int blockStart = i + 1;
-                    int blockEnd = closeIdx;
-                    QObject::connect(btn, &QPushButton::clicked, [self, blockStart, blockEnd]() {
-                        self->callBlock(blockStart, blockEnd);
-                    });
-                    layout->addWidget(btn);
+                    int bs = i + 1, be = cl;
+                    QObject::connect(btn, &QPushButton::clicked, [self, bs, be]() { self->callBlock(bs, be); });
+                    pl->addWidget(btn);
                     lastWidget_ = btn;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("if ") && line.endsWith('{')) {
                 QString cond = line.mid(3, line.size() - 4).trimmed();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for if block."); return false; }
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for if."); return false; }
 
                 bool matched = false;
                 if (evalCondition(cond)) {
                     matched = true;
-                    if (!execRange(i + 1, closeIdx)) return false;
+                    if (!execRange(i + 1, cl)) return false;
                 }
 
-                int cursorIdx = closeIdx;
-                while (cursorIdx + 1 < end) {
-                    const QString& nextL = lines_[cursorIdx + 1];
-                    if (nextL.startsWith("otherwise if ") && nextL.endsWith('{')) {
-                        int bClose = findMatchingBrace(cursorIdx + 1);
-                        if (bClose < 0) { emitPrint("[TLang] Missing '}' for otherwise if."); return false; }
-                        if (!matched) {
-                            QString eCond = nextL.mid(13, nextL.size() - 14).trimmed();
-                            if (evalCondition(eCond)) {
-                                matched = true;
-                                if (!execRange(cursorIdx + 2, bClose)) return false;
-                            }
+                int cur = cl;
+                while (cur + 1 < end) {
+                    const QString& nl = lines_[cur + 1];
+                    if (nl.startsWith("otherwise if ") && nl.endsWith('{')) {
+                        int bc = findMatchingBrace(cur + 1);
+                        if (bc < 0) { emitPrint("[TLang] Missing '}' for otherwise if."); return false; }
+                        if (!matched && evalCondition(nl.mid(13, nl.size() - 14).trimmed())) {
+                            matched = true;
+                            if (!execRange(cur + 2, bc)) return false;
                         }
-                        cursorIdx = bClose;
-                    } else if (nextL == "otherwise {") {
-                        int bClose = findMatchingBrace(cursorIdx + 1);
-                        if (bClose < 0) { emitPrint("[TLang] Missing '}' for otherwise block."); return false; }
-                        if (!matched) {
-                            if (!execRange(cursorIdx + 2, bClose)) return false;
-                        }
-                        cursorIdx = bClose;
+                        cur = bc;
+                    } else if (nl == "otherwise {") {
+                        int bc = findMatchingBrace(cur + 1);
+                        if (bc < 0) { emitPrint("[TLang] Missing '}' for otherwise."); return false; }
+                        if (!matched && !execRange(cur + 2, bc)) return false;
+                        cur = bc;
                         break;
-                    } else {
-                        break;
-                    }
+                    } else break;
                 }
-                i = cursorIdx;
+                i = cur;
                 continue;
             }
 
             if (line.startsWith("repeat ") && line.endsWith('{')) {
-                QString header = line.mid(7, line.size() - 8).trimmed();
-                header.remove("times");
-                int times = evalExpr(header.trimmed()).toInt();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for repeat block."); return false; }
-
+                QString hdr = line.mid(7, line.size() - 8).trimmed();
+                hdr.remove("times");
+                int times = evalExpr(hdr.trimmed()).toInt();
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for repeat."); return false; }
                 for (int r = 0; r < times; ++r) {
                     vars_["_i"] = QString::number(r);
-                    if (!execRange(i + 1, closeIdx)) return false;
+                    if (!execRange(i + 1, cl)) return false;
                     if (flow_ == Flow::Break) { flow_ = Flow::None; break; }
                     if (flow_ == Flow::Continue) { flow_ = Flow::None; continue; }
                     if (flow_ == Flow::Return) return true;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("while ") && line.endsWith('{')) {
                 QString cond = line.mid(6, line.size() - 7).trimmed();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for while block."); return false; }
-
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for while."); return false; }
                 while (evalCondition(cond)) {
-                    if (++stepCount_ > kMaxSteps) {
-                        emitPrint("[TLang] Stopped: step limit reached.");
-                        return false;
-                    }
-                    if (!execRange(i + 1, closeIdx)) return false;
+                    if (++stepCount_ > kMaxSteps) { emitPrint("[TLang] Step limit reached."); return false; }
+                    if (!execRange(i + 1, cl)) return false;
                     if (flow_ == Flow::Break) { flow_ = Flow::None; break; }
                     if (flow_ == Flow::Continue) { flow_ = Flow::None; continue; }
                     if (flow_ == Flow::Return) return true;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
             if (line.startsWith("foreach ") && line.contains(" in ") && line.endsWith('{')) {
-                QString header = line.mid(8, line.size() - 9).trimmed();
-                int inIdx = header.indexOf(" in ");
-                QString itemVar = header.left(inIdx).trimmed();
-                QString listName = header.mid(inIdx + 4).trimmed();
-                int closeIdx = findMatchingBrace(i);
-                if (closeIdx < 0) { emitPrint("[TLang] Missing '}' for foreach block."); return false; }
-
-                QStringList snapshot = lists_.count(listName) ? lists_[listName] : QStringList{};
-                for (int idx = 0; idx < snapshot.size(); ++idx) {
+                QString hdr = line.mid(8, line.size() - 9).trimmed();
+                int inIdx = hdr.indexOf(" in ");
+                QString iv = hdr.left(inIdx).trimmed();
+                QString ln = hdr.mid(inIdx + 4).trimmed();
+                int cl = findMatchingBrace(i);
+                if (cl < 0) { emitPrint("[TLang] Missing '}' for foreach."); return false; }
+                QStringList snap = lists_.count(ln) ? lists_[ln] : QStringList{};
+                for (int idx = 0; idx < snap.size(); ++idx) {
                     vars_["_i"] = QString::number(idx);
-                    setVar(itemVar, snapshot[idx]);
-                    if (!execRange(i + 1, closeIdx)) return false;
+                    setVar(iv, snap[idx]);
+                    if (!execRange(i + 1, cl)) return false;
                     if (flow_ == Flow::Break) { flow_ = Flow::None; break; }
                     if (flow_ == Flow::Continue) { flow_ = Flow::None; continue; }
                     if (flow_ == Flow::Return) return true;
                 }
-                i = closeIdx;
+                i = cl;
                 continue;
             }
 
-            if (line.startsWith("style ")) {
-                applyQuickStyle(line.mid(6));
-                continue;
-            }
-
-            if (line.startsWith("gap ") && currentLayout()) {
-                currentLayout()->setSpacing(evalExpr(line.mid(4)).toInt());
-                continue;
-            }
+            if (line.startsWith("style ")) { applyQuickStyle(line.mid(6)); continue; }
+            if (line.startsWith("gap ") && currentLayout()) { currentLayout()->setSpacing(evalExpr(line.mid(4)).toInt()); continue; }
             if (line.startsWith("margin ") && currentLayout()) {
                 int m = evalExpr(line.mid(7)).toInt();
                 currentLayout()->setContentsMargins(m, m, m, m);
                 continue;
             }
-
-            if (line.startsWith("say ")) {
-                emitPrint(evalExpr(line.mid(4)));
-                continue;
-            }
+            if (line.startsWith("say ")) { emitPrint(evalExpr(line.mid(4))); continue; }
 
             if (line.startsWith("set ") && line.contains(" to ")) {
-                QString body = line.mid(4);
-                int toIdx = body.indexOf(" to ");
-                QString name = body.left(toIdx).trimmed();
-                setVar(name, evalExpr(body.mid(toIdx + 4)));
+                QString b = line.mid(4);
+                int ti = b.indexOf(" to ");
+                setVar(b.left(ti).trimmed(), evalExpr(b.mid(ti + 4)));
                 continue;
             }
-
             if (line.startsWith("add ") && line.contains(" to ")) {
-                QString body = line.mid(4);
-                int idx = body.indexOf(" to ");
-                double delta = evalExpr(body.left(idx)).toDouble();
-                QString name = body.mid(idx + 4).trimmed();
-                setVar(name, QString::number(vars_[name].toDouble() + delta));
+                QString b = line.mid(4);
+                int idx = b.indexOf(" to ");
+                QString n = b.mid(idx + 4).trimmed();
+                setVar(n, QString::number(vars_[n].toDouble() + evalExpr(b.left(idx)).toDouble()));
                 continue;
             }
             if (line.startsWith("take ") && line.contains(" from ")) {
-                QString body = line.mid(5);
-                int idx = body.indexOf(" from ");
-                double delta = evalExpr(body.left(idx)).toDouble();
-                QString name = body.mid(idx + 6).trimmed();
-                setVar(name, QString::number(vars_[name].toDouble() - delta));
+                QString b = line.mid(5);
+                int idx = b.indexOf(" from ");
+                QString n = b.mid(idx + 6).trimmed();
+                setVar(n, QString::number(vars_[n].toDouble() - evalExpr(b.left(idx)).toDouble()));
                 continue;
             }
             if (line.startsWith("multiply ") && line.contains(" by ")) {
-                QString body = line.mid(9);
-                int idx = body.indexOf(" by ");
-                QString name = body.left(idx).trimmed();
-                double factor = evalExpr(body.mid(idx + 4)).toDouble();
-                setVar(name, QString::number(vars_[name].toDouble() * factor));
+                QString b = line.mid(9);
+                int idx = b.indexOf(" by ");
+                QString n = b.left(idx).trimmed();
+                setVar(n, QString::number(vars_[n].toDouble() * evalExpr(b.mid(idx + 4)).toDouble()));
                 continue;
             }
             if (line.startsWith("divide ") && line.contains(" by ")) {
-                QString body = line.mid(7);
-                int idx = body.indexOf(" by ");
-                QString name = body.left(idx).trimmed();
-                double denom = evalExpr(body.mid(idx + 4)).toDouble();
-                if (denom != 0.0) setVar(name, QString::number(vars_[name].toDouble() / denom));
+                QString b = line.mid(7);
+                int idx = b.indexOf(" by ");
+                QString n = b.left(idx).trimmed();
+                double d = evalExpr(b.mid(idx + 4)).toDouble();
+                if (d != 0.0) setVar(n, QString::number(vars_[n].toDouble() / d));
                 continue;
             }
 
-            if (line.startsWith("dont do ")) {
-                disabledFuncs_.insert(line.mid(8).trimmed());
-                continue;
-            }
-            if (line.startsWith("allow ")) {
-                disabledFuncs_.erase(line.mid(6).trimmed());
-                continue;
-            }
+            if (line.startsWith("dont do ")) { disabledFuncs_.insert(line.mid(8).trimmed()); continue; }
+            if (line.startsWith("allow ")) { disabledFuncs_.erase(line.mid(6).trimmed()); continue; }
             if (line.startsWith("do ")) {
                 QString rest = line.mid(3).trimmed();
                 int lp = rest.indexOf('(');
-                QString name = (lp > 0 && rest.endsWith(')')) ? rest.left(lp).trimmed() : rest;
-                QStringList callArgs;
+                QString n = (lp > 0 && rest.endsWith(')')) ? rest.left(lp).trimmed() : rest;
+                QStringList cargs;
                 if (lp > 0 && rest.endsWith(')')) {
-                    for (const QString& a : splitArgs(rest.mid(lp + 1, rest.size() - lp - 2))) {
-                        callArgs.append(evalExpr(a));
-                    }
+                    for (const QString& a : splitArgs(rest.mid(lp + 1, rest.size() - lp - 2))) cargs.append(evalExpr(a));
                 }
-                if (!disabledFuncs_.count(name)) {
-                    auto it = funcs_.find(name);
-                    if (it == funcs_.end()) {
-                        emitPrint("[TLang] Unknown action: " + name);
-                        return false;
-                    }
-                    invokeFunc(it->second, callArgs);
+                if (!disabledFuncs_.count(n)) {
+                    auto it = funcs_.find(n);
+                    if (it == funcs_.end()) { emitPrint("[TLang] Unknown action: " + n); return false; }
+                    invokeFunc(it->second, cargs);
                 }
                 continue;
             }
 
             if (line.startsWith("save ") && line.contains(" to ")) {
-                QString body = line.mid(5);
-                int idx = body.lastIndexOf(" to ");
-                QString content = evalExpr(body.left(idx));
-                QString path = safePath(body.mid(idx + 4));
-                if (path.isEmpty()) { emitPrint("[TLang] Blocked path outside /tos_space."); continue; }
-                QDir().mkpath(QFileInfo(path).absolutePath());
-                QFile f(path);
-                if (f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) f.write(content.toUtf8());
+                QString b = line.mid(5);
+                int idx = b.lastIndexOf(" to ");
+                QString p = safePath(b.mid(idx + 4));
+                if (p.isEmpty()) { emitPrint("[TLang] Blocked path."); continue; }
+                QDir().mkpath(QFileInfo(p).absolutePath());
+                QFile f(p);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) f.write(evalExpr(b.left(idx)).toUtf8());
                 continue;
             }
             if (line.startsWith("append ") && line.contains(" to ")) {
-                QString body = line.mid(7);
-                int idx = body.lastIndexOf(" to ");
-                QString content = evalExpr(body.left(idx));
-                QString path = safePath(body.mid(idx + 4));
-                if (path.isEmpty()) { emitPrint("[TLang] Blocked path outside /tos_space."); continue; }
-                QDir().mkpath(QFileInfo(path).absolutePath());
-                QFile f(path);
-                if (f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Append)) f.write(content.toUtf8());
+                QString b = line.mid(7);
+                int idx = b.lastIndexOf(" to ");
+                QString p = safePath(b.mid(idx + 4));
+                if (p.isEmpty()) { emitPrint("[TLang] Blocked path."); continue; }
+                QDir().mkpath(QFileInfo(p).absolutePath());
+                QFile f(p);
+                if (f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Append)) f.write(evalExpr(b.left(idx)).toUtf8());
                 continue;
             }
             if (line.startsWith("read ") && line.contains(" into ")) {
-                QString body = line.mid(5);
-                int idx = body.lastIndexOf(" into ");
-                QString path = safePath(body.left(idx));
-                QString varName = body.mid(idx + 6).trimmed();
-                QFile f(path);
-                if (!path.isEmpty() && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                    setVar(varName, QString::fromUtf8(f.readAll()));
+                QString b = line.mid(5);
+                int idx = b.lastIndexOf(" into ");
+                QString p = safePath(b.left(idx));
+                QFile f(p);
+                if (!p.isEmpty() && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    setVar(b.mid(idx + 6).trimmed(), QString::fromUtf8(f.read(262144)));
                 }
                 continue;
             }
             if (line.startsWith("mkdir ")) {
-                QString path = safePath(line.mid(6));
-                if (!path.isEmpty()) QDir().mkpath(path);
+                QString p = safePath(line.mid(6));
+                if (!p.isEmpty()) QDir().mkpath(p);
                 continue;
             }
             if (line.startsWith("delete ")) {
-                QString path = safePath(line.mid(7));
-                if (!path.isEmpty()) QFile::remove(path);
+                QString p = safePath(line.mid(7));
+                if (!p.isEmpty() && p != sandboxRoot_) QFile::remove(p);
                 continue;
             }
 
             if (line.startsWith("exec ") && line.contains(" into ")) {
-                QString body = line.mid(5);
-                int idx = body.lastIndexOf(" into ");
-                QString cmdStr = evalExpr(body.left(idx));
-                QString outVar = body.mid(idx + 6).trimmed();
+                QString b = line.mid(5);
+                int idx = b.lastIndexOf(" into ");
+                QString cmd = evalExpr(b.left(idx));
+                QString ov = b.mid(idx + 6).trimmed();
 
                 QProcess p;
                 p.setProcessChannelMode(QProcess::MergedChannels);
@@ -1841,31 +1722,30 @@ private:
                 QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
                 env.insert("HOME", sandboxRoot_);
                 p.setProcessEnvironment(env);
-                p.start(resolveShellBinary(), {"-c", cmdStr});
+                p.start(resolveShellBinary(), {"-c", cmd});
                 if (p.waitForFinished(5000)) {
-                    QString out = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+                    QByteArray raw = p.readAllStandardOutput();
+                    if (raw.size() > 65536) raw.truncate(65536);
+                    QString out = QString::fromUtf8(raw).trimmed();
                     out.replace(sandboxRoot_, "/tos_space");
-                    setVar(outVar, out);
+                    setVar(ov, out);
                 } else {
                     p.kill();
-                    setVar(outVar, "");
+                    setVar(ov, "");
                 }
                 continue;
             }
 
             if (line.startsWith("set volume ")) {
-                int v = evalExpr(line.mid(11)).toInt();
-                if (hooks_.onSetVolume) hooks_.onSetVolume(qBound(0, v, 100));
+                if (hooks_.onSetVolume) hooks_.onSetVolume(qBound(0, evalExpr(line.mid(11)).toInt(), 100));
                 continue;
             }
             if (line.startsWith("set brightness ")) {
-                int v = evalExpr(line.mid(15)).toInt();
-                if (hooks_.onSetBrightness) hooks_.onSetBrightness(qBound(20, v, 100));
+                if (hooks_.onSetBrightness) hooks_.onSetBrightness(qBound(20, evalExpr(line.mid(15)).toInt(), 100));
                 continue;
             }
             if (line.startsWith("launch ")) {
-                QString appId = line.mid(7).trimmed();
-                if (hooks_.onLaunchApp) hooks_.onLaunchApp(appId);
+                if (hooks_.onLaunchApp) hooks_.onLaunchApp(line.mid(7).trimmed());
                 continue;
             }
 
@@ -1875,10 +1755,10 @@ private:
                 int w = 340, h = 220;
 
                 if (rest.startsWith('"')) {
-                    int endQ = rest.indexOf('"', 1);
-                    if (endQ > 0) {
-                        title = rest.mid(1, endQ - 1);
-                        QStringList dims = rest.mid(endQ + 1).split(' ', Qt::SkipEmptyParts);
+                    int eq = rest.indexOf('"', 1);
+                    if (eq > 0) {
+                        title = rest.mid(1, eq - 1);
+                        QStringList dims = rest.mid(eq + 1).split(' ', Qt::SkipEmptyParts);
                         if (dims.size() >= 1) w = dims[0].toInt();
                         if (dims.size() >= 2) h = dims[1].toInt();
                     }
@@ -1888,6 +1768,9 @@ private:
                     if (parts.size() >= 2) w = parts.takeLast().toInt();
                     if (!parts.isEmpty()) title = parts.join(' ');
                 }
+                title = sanitizeSingleLine(title, 64);
+                w = qBound(200, w, 1600);
+                h = qBound(120, h, 1000);
 
                 stopAllTimers();
                 baseCss_.clear();
@@ -1923,14 +1806,10 @@ private:
 
             if (line == "close window") {
                 stopAllTimers();
-                if (hooks_.onCloseWindow) {
-                    hooks_.onCloseWindow();
-                } else if (activeWindow_) {
-                    if (auto* p = activeWindow_->parentWidget(); p && p != activeWindow_->window()) {
-                        p->close();
-                    } else {
-                        activeWindow_->close();
-                    }
+                if (hooks_.onCloseWindow) hooks_.onCloseWindow();
+                else if (activeWindow_) {
+                    if (auto* p = activeWindow_->parentWidget(); p && p != activeWindow_->window()) p->close();
+                    else activeWindow_->close();
                 }
                 activeWindow_ = nullptr;
                 activeLayout_ = nullptr;
@@ -1945,16 +1824,18 @@ private:
                 static QRegularExpression namedRe("^([A-Za-z_][A-Za-z0-9_]*)\\s+\"(.*)\"$");
                 auto m = namedRe.match(rest);
                 if (m.hasMatch()) {
-                    QString varName = m.captured(1);
-                    QString initial = interpolate(m.captured(2));
-                    auto* lbl = new QLabel(initial);
+                    QString vn = m.captured(1);
+                    QString init = interpolate(m.captured(2));
+                    auto* lbl = new QLabel(init);
+                    lbl->setTextFormat(Qt::PlainText);
                     lbl->setWordWrap(true);
-                    labels_[varName] = lbl;
-                    vars_[varName] = initial;
-                    registerWidget(varName, lbl);
+                    labels_[vn] = lbl;
+                    vars_[vn] = init;
+                    registerWidget(vn, lbl);
                     currentLayout()->addWidget(lbl);
                 } else {
                     auto* lbl = new QLabel(evalExpr(rest));
+                    lbl->setTextFormat(Qt::PlainText);
                     lbl->setWordWrap(true);
                     currentLayout()->addWidget(lbl);
                     lastWidget_ = lbl;
@@ -1963,39 +1844,37 @@ private:
             }
             if (line.startsWith("add input ") && currentLayout()) {
                 QString rest = line.mid(10).trimmed();
-                QString varName = rest.section(' ', 0, 0);
-                QString placeholder = rest.contains('"') ? stripQuotes(rest.mid(varName.size()).trimmed()) : varName;
-                auto* edit = new QLineEdit();
-                edit->setPlaceholderText(placeholder);
-                inputs_[varName] = edit;
-                registerWidget(varName, edit);
-                currentLayout()->addWidget(edit);
+                QString vn = rest.section(' ', 0, 0);
+                QString ph = rest.contains('"') ? stripQuotes(rest.mid(vn.size()).trimmed()) : vn;
+                auto* ed = new QLineEdit();
+                ed->setPlaceholderText(ph);
+                inputs_[vn] = ed;
+                registerWidget(vn, ed);
+                currentLayout()->addWidget(ed);
                 continue;
             }
             if (line.startsWith("add textarea ") && currentLayout()) {
                 QString rest = line.mid(13).trimmed();
-                QString varName = rest.section(' ', 0, 0);
-                QString placeholder = rest.contains('"') ? stripQuotes(rest.mid(varName.size()).trimmed()) : "Write here...";
+                QString vn = rest.section(' ', 0, 0);
+                QString ph = rest.contains('"') ? stripQuotes(rest.mid(vn.size()).trimmed()) : "Write here...";
                 auto* area = new QTextEdit();
-                area->setPlaceholderText(placeholder);
-                textareas_[varName] = area;
-                registerWidget(varName, area);
+                area->setPlaceholderText(ph);
+                textareas_[vn] = area;
+                registerWidget(vn, area);
                 currentLayout()->addWidget(area, 1);
                 continue;
             }
             if (line.startsWith("add button ") && line.contains("->") && currentLayout()) {
-                QString body = line.mid(11);
-                int arrow = body.indexOf("->");
-                QString label = stripQuotes(body.left(arrow).trimmed());
-                QString target = body.mid(arrow + 2).trimmed();
-                if (target.startsWith("do ")) target = target.mid(3).trimmed();
+                QString b = line.mid(11);
+                int arr = b.indexOf("->");
+                QString lbl = stripQuotes(b.left(arr).trimmed());
+                QString tgt = b.mid(arr + 2).trimmed();
+                if (tgt.startsWith("do ")) tgt = tgt.mid(3).trimmed();
 
-                auto* btn = new QPushButton(label);
+                auto* btn = new QPushButton(lbl);
                 btn->setCursor(Qt::PointingHandCursor);
                 auto self = shared_from_this();
-                QObject::connect(btn, &QPushButton::clicked, [self, target]() {
-                    self->callAction(target);
-                });
+                QObject::connect(btn, &QPushButton::clicked, [self, tgt]() { self->callAction(tgt); });
                 currentLayout()->addWidget(btn);
                 lastWidget_ = btn;
                 continue;
@@ -2008,7 +1887,7 @@ private:
                 continue;
             }
 
-            emitPrint("[TLang] Unknown line: " + line);
+            emitPrint("[TLang] Unknown: " + line);
         }
         return true;
     }

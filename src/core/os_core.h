@@ -21,13 +21,10 @@ typedef struct {
 } TosProcInfo;
 
 void tos_get_sys_stats(TosSysStats* out, const char* disk_path);
-
 int tos_list_processes(TosProcInfo* out, int max_count);
 int tos_kill_process(int pid, int force);
-
 int tos_get_brightness(void);
 int tos_set_brightness(int percent);
-
 int tos_get_volume(void);
 int tos_set_volume(int percent);
 

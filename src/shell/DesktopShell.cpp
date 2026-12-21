@@ -7,6 +7,7 @@
 #include "TaskManager.hpp"
 #include "Terminal.hpp"
 #include <QApplication>
+#include <QClipboard>
 #include <QColor>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -15,17 +16,18 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
-#include <QIcon>
 #include <QGraphicsBlurEffect>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsScene>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QLinearGradient>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPalette>
 #include <QPixmapCache>
+#include <QPlainTextEdit>
 #include <QProcess>
 #include <QRadialGradient>
 #include <QScreen>
@@ -41,38 +43,32 @@ DesktopShell::DesktopShell() {
         setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
         if (QScreen* sc = QGuiApplication::primaryScreen()) {
             setGeometry(sc->geometry());
-            connect(sc, &QScreen::geometryChanged, this, [this](const QRect& g) {
-                setGeometry(g);
-            });
+            connect(sc, &QScreen::geometryChanged, this, [this](const QRect& g) { setGeometry(g); });
         }
     }
+
     m_theme.glassEnabled = false;
     m_defaultFontFamily = qApp->font().family();
     m_defaultIconThemeName = QIcon::themeName();
     initIconThemeSearchPaths();
-    QString customLogo = resolveDefaultLogo();
-    if (!customLogo.isEmpty()) {
-        setWindowIcon(QIcon(customLogo));
-    } else {
-        setWindowIcon(QIcon(OSIcons::tosLogoPixmap(64, true)));
-    }
+
+    QString logo = resolveDefaultLogo();
+    setWindowIcon(!logo.isEmpty() ? QIcon(logo) : QIcon(OSIcons::tosLogoPixmap(64, true)));
+
     qApp->installEventFilter(new DialogDragFilter(this));
-    auto* x11FocusFilter = new X11FocusReclaimFilter(this);
-    x11FocusFilter->onReclaim = [this](QWidget* targetWin) {
-        if (!m_x11Embeds.isEmpty() || isStandaloneOS()) {
-            reclaimX11Focus(targetWin);
-        }
+    auto* focusFilter = new X11FocusReclaimFilter(this);
+    focusFilter->onReclaim = [this](QWidget* targetWin) {
+        if (!m_x11Embeds.isEmpty() || isStandaloneOS()) reclaimX11Focus(targetWin);
     };
-    qApp->installEventFilter(x11FocusFilter);
+    qApp->installEventFilter(focusFilter);
 
     QRect avail = QGuiApplication::primaryScreen()
         ? QGuiApplication::primaryScreen()->availableGeometry()
         : QRect(0, 0, 1280, 720);
-    int startW = qMin(1480, avail.width());
-    int startH = qMin(820, avail.height());
-    resize(startW, startH);
-    move(avail.x() + (avail.width() - startW) / 2,
-         avail.y() + (avail.height() - startH) / 2);
+    int sw = qMin(1480, avail.width());
+    int sh = qMin(820, avail.height());
+    resize(sw, sh);
+    move(avail.x() + (avail.width() - sw) / 2, avail.y() + (avail.height() - sh) / 2);
     setMinimumSize(qMin(800, avail.width()), qMin(500, avail.height()));
 
     m_apps = {
@@ -87,15 +83,12 @@ DesktopShell::DesktopShell() {
         {"task_manager",    "Task Manager",    "TM",  760,  520, "System",      "#059669"},
         {"terminal",        "Terminal",        ">_",  780,  460, "Development", "#52525b"},
     };
-
     m_favorites = {"browser", "file_manager", "terminal", "code_editor", "settings", "installer"};
 
     m_blurDebounce = new QTimer(this);
     m_blurDebounce->setSingleShot(true);
     m_blurDebounce->setInterval(75);
-    connect(m_blurDebounce, &QTimer::timeout, this, [this]() {
-        rebuildBlurredBackdrop();
-    });
+    connect(m_blurDebounce, &QTimer::timeout, this, &DesktopShell::rebuildBlurredBackdrop);
 
     m_saveDebounce = new QTimer(this);
     m_saveDebounce->setSingleShot(true);
@@ -115,22 +108,24 @@ DesktopShell::DesktopShell() {
     seedDefaultThemePacks();
     buildUI();
     loadConfig();
+
     if (!isStandaloneOS() && m_savedWinW >= 640 && m_savedWinH >= 480) {
         int rw = qMin(m_savedWinW, avail.width());
         int rh = qMin(m_savedWinH, avail.height());
         resize(rw, rh);
-        move(avail.x() + (avail.width() - rw) / 2,
-             avail.y() + (avail.height() - rh) / 2);
+        move(avail.x() + (avail.width() - rw) / 2, avail.y() + (avail.height() - rh) / 2);
     }
+
     applyThemeAll(false);
+
     if (isStandaloneOS()) {
         QTimer::singleShot(0, this, [this]() {
-            if (QScreen* sc = screen() ? screen() : QGuiApplication::primaryScreen()) {
-                setGeometry(sc->geometry());
-            }
+            if (QScreen* sc = screen() ? screen() : QGuiApplication::primaryScreen()) setGeometry(sc->geometry());
             show();
             raise();
             activateWindow();
+            positionTaskbar();
+            if (m_taskbar) m_taskbar->update();
             X11AppContainer::ensureX11EventMonitor();
             reclaimX11Focus(this);
         });
@@ -150,7 +145,6 @@ DesktopShell::DesktopShell() {
 
     m_hudTimer = new QTimer(this);
     connect(m_hudTimer, &QTimer::timeout, this, &DesktopShell::updatePerfHud);
-    m_hudTimer->start(600);
 
     if (m_accounts.requireLoginOnBoot && !isStandaloneOS() && m_loginOverlay) {
         m_loginOverlay->present(m_accounts, m_theme, "", false);
@@ -158,29 +152,14 @@ DesktopShell::DesktopShell() {
 
     m_bootScreen = new BootScreen(this);
     m_bootScreen->setGeometry(rect());
-
-#ifdef CPPOS_HAS_WEBENGINE
-    m_webEngineKeepAlive = new QWebEngineView(m_desktop);
-    m_webEngineKeepAlive->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    m_webEngineKeepAlive->setFocusPolicy(Qt::NoFocus);
-    m_webEngineKeepAlive->setGeometry(-10, -10, 1, 1);
-    m_webEngineKeepAlive->lower();
-    m_webEngineKeepAlive->show();
     m_bootScreen->onFinished = [this]() {
         if (m_loginOverlay && m_loginOverlay->isVisible()) m_loginOverlay->focusInput();
+        positionTaskbar();
+        if (m_taskbar) m_taskbar->update();
         updateEmbeddedX11Masks(true);
         startX11WindowCatcher();
         runAutostartApps();
     };
-#else
-    m_bootScreen->onFinished = [this]() {
-        if (m_loginOverlay && m_loginOverlay->isVisible()) m_loginOverlay->focusInput();
-        updateEmbeddedX11Masks(true);
-        startX11WindowCatcher();
-        runAutostartApps();
-    };
-#endif
-
     m_bootScreen->start();
 }
 
@@ -192,7 +171,21 @@ DesktopShell::~DesktopShell() {
     tos_unload_plugins(m_plugins, m_pluginCount);
 }
 
+void DesktopShell::showEvent(QShowEvent* e) {
+    QMainWindow::showEvent(e);
+    if (m_desktop && m_wallpaperLabel) {
+        m_wallpaperLabel->setGeometry(m_desktop->rect());
+        rebuildBackdrops(false);
+    }
+    positionTaskbar();
+    if (m_taskbar) m_taskbar->update();
+}
+
 void DesktopShell::keyPressEvent(QKeyEvent* e) {
+    auto mod = e->modifiers();
+    bool ctrl = mod & Qt::ControlModifier;
+    bool shift = mod & Qt::ShiftModifier;
+
     if (e->key() == Qt::Key_F11) {
         if (!isStandaloneOS()) {
             isFullScreen() ? showNormal() : showFullScreen();
@@ -201,23 +194,12 @@ void DesktopShell::keyPressEvent(QKeyEvent* e) {
         }
         return;
     }
-    if ((e->modifiers() & Qt::ControlModifier) && e->key() == Qt::Key_Space) {
-        toggleStartMenu();
-        return;
-    }
-    if ((e->modifiers() & Qt::ControlModifier) && (e->modifiers() & Qt::ShiftModifier) && e->key() == Qt::Key_S) {
-        takeDesktopScreenshot();
-        return;
-    }
-    if ((e->modifiers() & Qt::ControlModifier) && (e->modifiers() & Qt::ShiftModifier) && e->key() == Qt::Key_A) {
-        startRegionScreenshot();
-        return;
-    }
-    if ((e->modifiers() & Qt::ControlModifier) && (e->modifiers() & Qt::ShiftModifier) && e->key() == Qt::Key_R) {
-        toggleScreenRecording();
-        return;
-    }
-    if ((e->modifiers() & Qt::ControlModifier) && m_activeWin && !m_activeWin->isMinimized) {
+    if (ctrl && e->key() == Qt::Key_Space) { toggleStartMenu(); return; }
+    if (ctrl && shift && e->key() == Qt::Key_S) { takeDesktopScreenshot(); return; }
+    if (ctrl && shift && e->key() == Qt::Key_A) { startRegionScreenshot(); return; }
+    if (ctrl && shift && e->key() == Qt::Key_R) { toggleScreenRecording(); return; }
+
+    if (ctrl && m_activeWin && !m_activeWin->isMinimized) {
         if (e->key() == Qt::Key_Left) { m_activeWin->snapLeft(); return; }
         if (e->key() == Qt::Key_Right) { m_activeWin->snapRight(); return; }
     }
@@ -228,26 +210,11 @@ void DesktopShell::keyPressEvent(QKeyEvent* e) {
         if (!isStandaloneOS() && isFullScreen()) { showNormal(); return; }
     }
     if (!m_activeWin) {
-        if ((e->modifiers() & Qt::ControlModifier) && e->key() == Qt::Key_A) {
-            selectAllDesktopIcons();
-            return;
-        }
-        if ((e->modifiers() & Qt::ControlModifier) && e->key() == Qt::Key_C && !m_selectedKeys.isEmpty()) {
-            copySelectedDesktopFiles(false);
-            return;
-        }
-        if ((e->modifiers() & Qt::ControlModifier) && e->key() == Qt::Key_X && !m_selectedKeys.isEmpty()) {
-            copySelectedDesktopFiles(true);
-            return;
-        }
-        if (e->key() == Qt::Key_Delete && !m_selectedKeys.isEmpty()) {
-            deleteSelectedDesktopFiles();
-            return;
-        }
-        if ((e->modifiers() & Qt::ControlModifier) && e->key() == Qt::Key_V && OSClipboard::hasFiles()) {
-            pasteToDesktop();
-            return;
-        }
+        if (ctrl && e->key() == Qt::Key_A) { selectAllDesktopIcons(); return; }
+        if (ctrl && e->key() == Qt::Key_C && !m_selectedKeys.isEmpty()) { copySelectedDesktopFiles(false); return; }
+        if (ctrl && e->key() == Qt::Key_X && !m_selectedKeys.isEmpty()) { copySelectedDesktopFiles(true); return; }
+        if (e->key() == Qt::Key_Delete && !m_selectedKeys.isEmpty()) { deleteSelectedDesktopFiles(); return; }
+        if (ctrl && e->key() == Qt::Key_V && OSClipboard::hasFiles()) { pasteToDesktop(); return; }
     }
     QMainWindow::keyPressEvent(e);
 }
@@ -284,11 +251,13 @@ QRect DesktopShell::desktopWorkArea() const {
 void DesktopShell::positionTaskbar() {
     if (!m_desktop || !m_taskbar) return;
     int h = currentTaskbarH();
-    m_taskbar->setGeometry(0, m_desktop->height() - h, m_desktop->width(), h);
+    int w = qMax(1, m_desktop->width());
+    int dh = qMax(h, m_desktop->height());
+    m_taskbar->setGeometry(0, dh - h, w, h);
     m_taskbar->raise();
     if (m_perfHud && m_perfHud->isVisible()) {
         m_perfHud->adjustSize();
-        m_perfHud->move(m_desktop->width() - m_perfHud->width() - 12, 12);
+        m_perfHud->move(w - m_perfHud->width() - 12, 12);
         m_perfHud->raise();
     }
     if (m_startMenu && m_startMenuOpen) m_startMenu->raise();
@@ -314,8 +283,13 @@ void DesktopShell::updatePerfHud() {
     if (!m_perfHud) return;
     if (!m_theme.showPerfHud) {
         if (m_perfHud->isVisible()) m_perfHud->hide();
+        if (m_hudTimer && m_hudTimer->isActive()) m_hudTimer->stop();
+        if (m_desktop) m_desktop->setPacingEnabled(false);
         return;
     }
+    if (m_desktop) m_desktop->setPacingEnabled(true);
+    if (m_hudTimer && !m_hudTimer->isActive()) m_hudTimer->start(600);
+
     PerfSnapshot s = capturePerfSnapshot();
     double rssMb = 0.0;
     QFile sf("/proc/self/status");
@@ -328,12 +302,154 @@ void DesktopShell::updatePerfHud() {
             }
         }
     }
-    m_perfHud->setText(QString("%1 FPS  ·  %2×%3  ·  %4 MB")
+    m_perfHud->setText(QString("%1 FPS | %2x%3 | %4 MB")
         .arg(qRound(s.fps)).arg(s.winW).arg(s.winH).arg(qRound(rssMb)));
     m_perfHud->adjustSize();
     m_perfHud->move(m_desktop->width() - m_perfHud->width() - 12, 12);
     if (!m_perfHud->isVisible()) m_perfHud->show();
     m_perfHud->raise();
+}
+
+void DesktopShell::slideWidget(QWidget* w, const QPoint& from, const QPoint& to, int ms,
+                               QEasingCurve::Type curve, QPointer<QAbstractAnimation>& slot,
+                               std::function<void()> onDone) {
+    if (!w) return;
+    if (slot) { slot->stop(); slot->deleteLater(); slot = nullptr; }
+    if (ms <= 0) {
+        w->move(to);
+        if (onDone) onDone();
+        updateEmbeddedX11Masks(false);
+        return;
+    }
+    w->move(from);
+    auto* anim = new QPropertyAnimation(w, "pos", this);
+    anim->setDuration(ms);
+    anim->setStartValue(from);
+    anim->setEndValue(to);
+    anim->setEasingCurve(curve);
+    connect(anim, &QPropertyAnimation::valueChanged, this, [this]() { scheduleEmbeddedX11Masks(false); });
+    connect(anim, &QPropertyAnimation::finished, this, [this, onDone]() {
+        if (onDone) onDone();
+        updateEmbeddedX11Masks(false);
+    });
+    slot = anim;
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void DesktopShell::placeWindow(OSWindow* win, int baseX, int baseY, int minW, int minH) {
+    QRect work = desktopWorkArea();
+    int maxW = qMax(minW, work.width() - 32);
+    int maxH = qMax(minH, work.height() - 32);
+    if (win->width() > maxW || win->height() > maxH) {
+        win->resize(qMin(win->width(), maxW), qMin(win->height(), maxH));
+    }
+    int off = (m_cascade++ % 6) * 24;
+    int x = qBound(16, baseX + off, qMax(16, work.width() - win->width() - 16));
+    int y = qBound(16, baseY + off, qMax(16, work.height() - win->height() - 16));
+    win->move(x, y);
+}
+
+void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::function<void()> onLaunchSettled) {
+    auto* btn = new QPushButton(win->spec.name);
+    btn->setCursor(Qt::PointingHandCursor);
+    connect(btn, &QPushButton::clicked, this, [this, win]() {
+        closeStartMenu();
+        if (win->isMinimized) win->restore();
+        else if (win == m_activeWin) win->minimize();
+        else win->focusWindow();
+    });
+    m_taskbarAppsLayout->insertWidget(m_windows.size(), btn);
+    m_taskbarBtns.insert(win, btn);
+
+    if (embed) {
+        win->onBeforeClose = [this, win, embed, onLaunchSettled]() {
+            if (onLaunchSettled) onLaunchSettled();
+            Window xid = embed->embeddedWindowId();
+            if (xid != 0) m_knownX11Windows.remove(xid);
+            embed->stopAttached(!isPidSharedByOtherEmbed(win, embed->attachedPid()));
+        };
+    }
+
+    win->onGeometryChanged = [this, embed](OSWindow*) {
+        if (embed) {
+            embed->syncPosition();
+            updateEmbeddedX11Masks(false);
+        } else {
+            scheduleEmbeddedX11Masks(false);
+        }
+    };
+    win->onVisibilityChanged = [this, embed](OSWindow*, bool) {
+        if (embed) m_x11LastVisible.remove(embed);
+        updateEmbeddedX11Masks();
+    };
+    win->onFocus = [this, embed](OSWindow* w) {
+        m_activeWin = w;
+        for (OSWindow* item : m_windows) item->setActiveStyle(item == w);
+        if (m_taskbar) m_taskbar->raise();
+        refreshTaskbarStyles();
+        updateEmbeddedX11Masks();
+        if (embed) {
+            if (embed->isEmbedded()) embed->focusNativeWindow();
+        } else {
+            reclaimX11Focus(this);
+        }
+    };
+    win->onMinimize = [this, embed](OSWindow* w) {
+        if (m_activeWin == w) m_activeWin = nullptr;
+        refreshTaskbarStyles();
+        updateEmbeddedX11Masks();
+        if (embed) reclaimX11Focus(this);
+    };
+    win->onClose = [this, embed, onLaunchSettled](OSWindow* w) {
+        if (embed) {
+            if (onLaunchSettled) onLaunchSettled();
+            Window xid = embed->embeddedWindowId();
+            if (xid != 0) m_knownX11Windows.remove(xid);
+            bool killProc = !isPidSharedByOtherEmbed(w, embed->attachedPid());
+            m_x11Embeds.remove(w);
+            m_x11LastClip.remove(embed);
+            m_x11LastVisible.remove(embed);
+            embed->stopAttached(killProc);
+        }
+
+        m_windows.removeOne(w);
+        m_taskbarStyleKey.remove(w);
+        if (auto* tb = m_taskbarBtns.take(w)) {
+            m_taskbarAppsLayout->removeWidget(tb);
+            tb->deleteLater();
+        }
+        if (m_activeWin == w) {
+            m_activeWin = nullptr;
+            for (int i = m_windows.size() - 1; i >= 0; --i) {
+                if (!m_windows[i]->isMinimized) { m_activeWin = m_windows[i]; break; }
+            }
+        }
+
+        w->hide();
+        w->deleteLater();
+
+        if (m_activeWin) {
+            m_activeWin->setActiveStyle(true);
+            if (auto* emb = m_x11Embeds.value(m_activeWin, nullptr)) {
+                if (emb->isEmbedded()) emb->focusNativeWindow();
+            }
+        }
+        refreshTaskbarStyles();
+        positionTaskbar();
+        if (m_taskbar) m_taskbar->update();
+        if (m_desktop) m_desktop->update();
+        updateEmbeddedX11Masks();
+        if (!m_activeWin || !m_x11Embeds.contains(m_activeWin)) reclaimX11Focus(this);
+    };
+
+    m_windows.push_back(win);
+    win->focusWindow();
+    win->animateOpen();
+    if (m_taskbar) {
+        m_taskbar->raise();
+        m_taskbar->update();
+    }
+    if (embed) updateEmbeddedX11Masks();
 }
 
 bool DesktopShell::isStandaloneOS() {
@@ -343,9 +459,7 @@ bool DesktopShell::isStandaloneOS() {
 void DesktopShell::shutdownTOS() {
     saveConfigNow();
     if (isStandaloneOS()) {
-        if (!QProcess::startDetached("systemctl", {"poweroff"})) {
-            QProcess::startDetached("poweroff", {});
-        }
+        if (!QProcess::startDetached("systemctl", {"poweroff"})) QProcess::startDetached("poweroff", {});
         return;
     }
     close();
@@ -354,14 +468,10 @@ void DesktopShell::shutdownTOS() {
 void DesktopShell::restartTOS() {
     saveConfigNow();
     if (isStandaloneOS()) {
-        if (!QProcess::startDetached("systemctl", {"reboot"})) {
-            QProcess::startDetached("reboot", {});
-        }
+        if (!QProcess::startDetached("systemctl", {"reboot"})) QProcess::startDetached("reboot", {});
         return;
     }
-    QString exe = QCoreApplication::applicationFilePath();
-    QStringList args = QCoreApplication::arguments().mid(1);
-    QProcess::startDetached(exe, args);
+    QProcess::startDetached(QCoreApplication::applicationFilePath(), QCoreApplication::arguments().mid(1));
     qApp->quit();
 }
 
@@ -369,9 +479,7 @@ void DesktopShell::suspendOrHibernate() {
     if (isStandaloneOS()) {
         closeStartMenu();
         saveConfigNow();
-        if (!QProcess::startDetached("systemctl", {"suspend"})) {
-            QProcess::startDetached("loginctl", {"suspend"});
-        }
+        if (!QProcess::startDetached("systemctl", {"suspend"})) QProcess::startDetached("loginctl", {"suspend"});
         return;
     }
     triggerHibernate();
@@ -388,12 +496,13 @@ void DesktopShell::triggerHibernate() {
         }
         for (OSWindow* w : toClose) {
             if (w->onBeforeClose) w->onBeforeClose();
-            if (auto* embed = m_x11Embeds.take(w)) {
-                m_x11LastClip.remove(embed);
-                m_x11LastVisible.remove(embed);
+            if (auto* emb = m_x11Embeds.take(w)) {
+                m_x11LastClip.remove(emb);
+                m_x11LastVisible.remove(emb);
             }
             if (m_activeWin == w) m_activeWin = nullptr;
             m_windows.removeOne(w);
+            m_taskbarStyleKey.remove(w);
             if (auto* btn = m_taskbarBtns.take(w)) {
                 m_taskbarAppsLayout->removeWidget(btn);
                 btn->deleteLater();
@@ -431,37 +540,36 @@ void DesktopShell::pollUapiMessages() {
             payload.resize(static_cast<int>(hdr.payload_len));
             if (tos_ipc_read(&m_uapiIpc, payload.data(), hdr.payload_len) != hdr.payload_len) break;
         }
+
         if (hdr.opcode == TOS_UAPI_NOTIFY && payload.size() >= static_cast<int>(sizeof(TosUapiNotifyPayload))) {
             const auto* p = reinterpret_cast<const TosUapiNotifyPayload*>(payload.constData());
-            QString title = QString::fromUtf8(p->title, strnlen(p->title, sizeof(p->title)));
-            QString msg   = QString::fromUtf8(p->message, strnlen(p->message, sizeof(p->message)));
-            showCaptureToast(QPixmap(), title.isEmpty() ? "T OS App" : title, msg);
+            QString title = sanitizeSingleLine(QString::fromUtf8(p->title, strnlen(p->title, sizeof(p->title))), 48);
+            QString msg = sanitizeSingleLine(QString::fromUtf8(p->message, strnlen(p->message, sizeof(p->message))), 88);
+            showCaptureToast(QPixmap(), title.isEmpty() ? "T OS" : title, msg);
         } else if (hdr.opcode == TOS_UAPI_LAUNCH_APP && payload.size() >= static_cast<int>(sizeof(TosUapiTextPayload))) {
             const auto* p = reinterpret_cast<const TosUapiTextPayload*>(payload.constData());
             QString appId = QString::fromUtf8(p->text, strnlen(p->text, sizeof(p->text))).trimmed();
-            if (!appId.isEmpty()) launchApp(findAppSpec(appId));
+            if (hasAppSpec(appId)) launchApp(findAppSpec(appId));
         } else if (hdr.opcode == TOS_UAPI_OPEN_URL && payload.size() >= static_cast<int>(sizeof(TosUapiTextPayload))) {
             const auto* p = reinterpret_cast<const TosUapiTextPayload*>(payload.constData());
-            QString url = QString::fromUtf8(p->text, strnlen(p->text, sizeof(p->text))).trimmed();
-            if (!url.isEmpty()) {
-                AppSpec bSpec = findAppSpec("browser");
-                launchApp(bSpec);
+            QString rawUrl = QString::fromUtf8(p->text, strnlen(p->text, sizeof(p->text))).trimmed();
+            QUrl parsed(rawUrl);
+            QString sch = parsed.scheme().toLower();
+            if (parsed.isValid() && (sch == "http" || sch == "https" || sch == "about")) {
+                launchApp(findAppSpec("browser"));
                 for (int i = m_windows.size() - 1; i >= 0; --i) {
-                    if (m_windows[i]->spec.id == "browser") {
-                        for (QObject* child : m_windows[i]->contentWidget()->children()) {
-                            if (auto* bw = dynamic_cast<BrowserWidget*>(child)) {
-                                bw->openUrl(url);
-                                break;
-                            }
-                        }
-                        break;
+                    if (m_windows[i]->spec.id != "browser") continue;
+                    for (QObject* ch : m_windows[i]->contentWidget()->children()) {
+                        if (auto* bw = dynamic_cast<BrowserWidget*>(ch)) { bw->openUrl(parsed.toString()); break; }
                     }
+                    break;
                 }
             }
         } else if (hdr.opcode == TOS_UAPI_CLIPBOARD_SET && payload.size() >= static_cast<int>(sizeof(TosUapiTextPayload))) {
             const auto* p = reinterpret_cast<const TosUapiTextPayload*>(payload.constData());
-            QString txt = QString::fromUtf8(p->text, strnlen(p->text, sizeof(p->text)));
-            if (auto* cb = QApplication::clipboard()) cb->setText(txt);
+            if (auto* cb = QApplication::clipboard()) {
+                cb->setText(QString::fromUtf8(p->text, strnlen(p->text, sizeof(p->text))));
+            }
         } else if (hdr.opcode == TOS_UAPI_SET_VOLUME && payload.size() >= static_cast<int>(sizeof(TosUapiIntPayload))) {
             const auto* p = reinterpret_cast<const TosUapiIntPayload*>(payload.constData());
             tos_set_volume(qBound(0, p->value, 100));
@@ -480,7 +588,7 @@ QString DesktopShell::pluginsDir() const {
 
 void DesktopShell::setupTosFetchBranding() {
     QString fetchDir = QDir(OSPath::sandboxRoot()).filePath(".fetch");
-    QString binDir   = QDir(fetchDir).filePath("bin");
+    QString binDir = QDir(fetchDir).filePath("bin");
     QDir().mkpath(binDir);
 
     QString logoPng = QDir(fetchDir).filePath("tos_logo.png");
@@ -521,25 +629,23 @@ void DesktopShell::setupTosFetchBranding() {
         "         \033[38;5;66m░\033[97m███████████████████\033[0m         \n"
         "              \033[97m██████████\033[0m              \n";
             lf.write(art);
-            lf.close();
         }
     }
 
-    QString shBin = resolveShellBinary();
-    auto writeExecScript = [&](const QString& name, const QString& body) {
+    QString sh = resolveShellBinary();
+    auto writeScript = [&](const QString& name, const QString& body) {
         QString p = QDir(binDir).filePath(name);
         QFile f(p);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            f.write(("#!" + shBin + "\n" + body).toUtf8());
-            f.close();
-            QFile::setPermissions(p,
-                QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
-                QFileDevice::ReadGroup | QFileDevice::ExeGroup |
-                QFileDevice::ReadOther | QFileDevice::ExeOther);
-        }
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+        f.write(("#!" + sh + "\n" + body).toUtf8());
+        f.close();
+        QFile::setPermissions(p,
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+            QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+            QFileDevice::ReadOther | QFileDevice::ExeOther);
     };
 
-    QString tosfetchBody = QString(
+    QString fetchBody = QString(
         "LOGO=\"%1\"\n"
         "OS_ETC=\"%2\"\n"
         "USER_NAME=\"${TOS_USER:-}\"\n"
@@ -578,36 +684,20 @@ void DesktopShell::setupTosFetchBranding() {
         "  printf '%b   %b\\n' \"$line\" \"$info\"\n"
         "done < \"$LOGO\"\n"
     ).arg(logoTxt, QDir(OSPath::sandboxRoot()).filePath(".os_etc"));
-    writeExecScript("tosfetch", tosfetchBody);
 
-    QString findRealPrefix = QString(
+    writeScript("tosfetch", fetchBody);
+
+    QString wrap = QString(
         "BIN_DIR=\"%1\"\n"
         "CLEAN_PATH=$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -vxF \"$BIN_DIR\" | paste -sd ':' -)\n"
-    ).arg(binDir);
+        "REAL=$(PATH=\"$CLEAN_PATH\" command -v %2 2>/dev/null)\n"
+        "if [ -n \"$REAL\" ] && [ -x \"$REAL\" ]; then exec \"$REAL\" \"$@\"; else exec \"%1/tosfetch\"; fi\n");
+    writeScript("neofetch", wrap.arg(binDir, "neofetch"));
+    writeScript("fastfetch", wrap.arg(binDir, "fastfetch"));
 
-    QString neofetchBody = findRealPrefix + QString(
-        "REAL=$(PATH=\"$CLEAN_PATH\" command -v neofetch 2>/dev/null)\n"
-        "if [ -n \"$REAL\" ] && [ -x \"$REAL\" ]; then\n"
-        "  exec \"$REAL\" \"$@\"\n"
-        "else\n"
-        "  exec \"%1/tosfetch\"\n"
-        "fi\n"
-    ).arg(binDir);
-    writeExecScript("neofetch", neofetchBody);
-
-    QString fastfetchBody = findRealPrefix + QString(
-        "REAL=$(PATH=\"$CLEAN_PATH\" command -v fastfetch 2>/dev/null)\n"
-        "if [ -n \"$REAL\" ] && [ -x \"$REAL\" ]; then\n"
-        "  exec \"$REAL\" \"$@\"\n"
-        "else\n"
-        "  exec \"%1/tosfetch\"\n"
-        "fi\n"
-    ).arg(binDir);
-    writeExecScript("fastfetch", fastfetchBody);
-
-    QString altFetchBody = QString("exec \"%1/tosfetch\"\n").arg(binDir);
-    writeExecScript("pfetch", altFetchBody);
-    writeExecScript("screenfetch", altFetchBody);
+    QString alt = QString("exec \"%1/tosfetch\"\n").arg(binDir);
+    writeScript("pfetch", alt);
+    writeScript("screenfetch", alt);
 
     QString curPath = qEnvironmentVariable("PATH");
     if (!curPath.split(':', Qt::SkipEmptyParts).contains(binDir)) {
@@ -633,7 +723,7 @@ QVector<AppSpec> DesktopShell::pluginAppSpecs() const {
         QString name = QString::fromUtf8(meta.name);
         QString code = name.left(2).toUpper();
         list.push_back(AppSpec{
-            QString("plugin:%1").arg(QString::fromUtf8(meta.id)),
+            "plugin:" + QString::fromUtf8(meta.id),
             name,
             code.isEmpty() ? "SO" : code,
             meta.width > 200 ? meta.width : 520,
@@ -649,24 +739,21 @@ QVector<AppSpec> DesktopShell::allStartMenuApps() const {
     QVector<AppSpec> all = m_apps;
     for (const auto& m : m_tapps) {
         all.push_back(AppSpec{
-            "tapp:" + m.id,
-            m.name,
+            "tapp:" + m.id, m.name,
             m.iconCode.isEmpty() ? m.name.left(3).toUpper() : m.iconCode,
             520, 420,
             m.category.isEmpty() ? "Utilities" : m.category,
             m.iconColor.isEmpty() ? "#10b981" : m.iconColor
         });
     }
-    QSet<QString> termuxNames;
-    for (const auto& tm : m_termuxApps) termuxNames.insert(tm.name.toLower());
+
+    QSet<QString> sysNames;
+    for (const auto& tm : m_termuxApps) sysNames.insert(tm.name.toLower());
 
     for (const auto& m : m_linuxApps) {
-        QString displayName = termuxNames.contains(m.name.toLower())
-            ? (m.name + " (Container)")
-            : m.name;
+        QString disp = sysNames.contains(m.name.toLower()) ? (m.name + " (Container)") : m.name;
         all.push_back(AppSpec{
-            "linux:" + m.id,
-            displayName,
+            "linux:" + m.id, disp,
             m.iconCode.isEmpty() ? m.name.left(3).toUpper() : m.iconCode,
             960, 640,
             m.category.isEmpty() ? "Utilities" : m.category,
@@ -675,8 +762,7 @@ QVector<AppSpec> DesktopShell::allStartMenuApps() const {
     }
     for (const auto& m : m_termuxApps) {
         all.push_back(AppSpec{
-            "termux:" + m.id,
-            m.name,
+            "termux:" + m.id, m.name,
             m.iconCode.isEmpty() ? m.name.left(3).toUpper() : m.iconCode,
             960, 640,
             m.category.isEmpty() ? "Utilities" : m.category,
@@ -704,15 +790,12 @@ QString DesktopShell::findAssetPath(const QString& relativePath) const {
         QDir::home().filePath("T-OS/assets"),
         "/usr/share/tos/assets"
     };
-    QString envAssets = qEnvironmentVariable("TOS_ASSETS_DIR").trimmed();
-    if (!envAssets.isEmpty()) {
-        roots.prepend(envAssets);
-    }
+    QString env = qEnvironmentVariable("TOS_ASSETS_DIR").trimmed();
+    if (!env.isEmpty()) roots.prepend(env);
+
     for (const QString& root : roots) {
         QString cand = QDir::cleanPath(QDir(root).filePath(relativePath));
-        if (QFileInfo::exists(cand) && QFileInfo(cand).isFile()) {
-            return cand;
-        }
+        if (QFileInfo::exists(cand) && QFileInfo(cand).isFile()) return cand;
     }
     return {};
 }
@@ -727,9 +810,8 @@ QString DesktopShell::resolveDefaultLogo() const {
 
 QString DesktopShell::resolveDefaultWallpaper() const {
     for (const QString& name : QStringList{
-        "wallpaper.png", "wallpaper.jpg", "wallpaper.jpeg", "wallpaper.webp", "wallpaper.bmp",
-        "wallpapers/wallpaper.png", "wallpapers/wallpaper.jpg", "wallpapers/default.png", "wallpapers/default.jpg"
-    }) {
+            "wallpaper.png", "wallpaper.jpg", "wallpaper.jpeg", "wallpaper.webp", "wallpaper.bmp",
+            "wallpapers/wallpaper.png", "wallpapers/wallpaper.jpg", "wallpapers/default.png", "wallpapers/default.jpg"}) {
         QString p = findAssetPath(name);
         if (!p.isEmpty()) return p;
     }
@@ -738,71 +820,71 @@ QString DesktopShell::resolveDefaultWallpaper() const {
 
 QString DesktopShell::resolveAppIconPath(const QString& appId) const {
     if (m_appOverrides.contains(appId)) {
-        QString ovIco = OSPath::fromTosSpacePath(m_appOverrides.value(appId).customIconPath);
-        if (!ovIco.isEmpty() && QFileInfo::exists(ovIco)) return ovIco;
+        QString ov = OSPath::fromTosSpacePath(m_appOverrides.value(appId).customIconPath);
+        if (!ov.isEmpty() && QFileInfo::exists(ov)) return ov;
     }
-    if (appId == "file_folder" || appId == "file_doc") {
-        if (!m_iconThemeName.isEmpty()) {
-            QString themed = resolveFreedesktopIconFile(appId);
-            if (!themed.isEmpty()) return themed;
-        }
-        const QStringList names = (appId == "file_folder")
-            ? QStringList{"file_folder", "folder", "file_manager"}
-            : QStringList{"file_doc", "file"};
+
+    auto findAssetIcon = [&](const QStringList& names) -> QString {
         for (const QString& n : names) {
             for (const QString& ext : QStringList{"png", "svg", "webp", "jpg", "ico"}) {
-                QString assetIco = findAssetPath("icons/" + n + "." + ext);
-                if (!assetIco.isEmpty()) return assetIco;
+                QString p = findAssetPath("icons/" + n + "." + ext);
+                if (!p.isEmpty()) return p;
             }
         }
         return {};
+    };
+
+    if (appId == "file_folder" || appId == "file_doc") {
+        if (!m_iconThemeName.isEmpty()) {
+            QString th = resolveFreedesktopIconFile(appId);
+            if (!th.isEmpty()) return th;
+        }
+        return findAssetIcon(appId == "file_folder"
+            ? QStringList{"file_folder", "folder", "file_manager"}
+            : QStringList{"file_doc", "file"});
     }
     if (appId.startsWith("linux:")) {
-        QString lid = appId.mid(6);
+        QString id = appId.mid(6);
         if (!m_iconThemeName.isEmpty()) {
-            QString themed = resolveFreedesktopIconFile(lid);
-            if (!themed.isEmpty()) return themed;
+            QString th = resolveFreedesktopIconFile(id);
+            if (!th.isEmpty()) return th;
         }
         for (const auto& lm : m_linuxApps) {
-            if (lm.id == lid && !lm.iconPath.isEmpty() && QFileInfo::exists(lm.iconPath)) return lm.iconPath;
+            if (lm.id == id && !lm.iconPath.isEmpty() && QFileInfo::exists(lm.iconPath)) return lm.iconPath;
         }
     } else if (appId.startsWith("termux:")) {
-        QString tid = appId.mid(7);
+        QString id = appId.mid(7);
         if (!m_iconThemeName.isEmpty()) {
-            QString themed = resolveFreedesktopIconFile(tid);
-            if (!themed.isEmpty()) return themed;
+            QString th = resolveFreedesktopIconFile(id);
+            if (!th.isEmpty()) return th;
         }
         for (const auto& tm : m_termuxApps) {
-            if (tm.id == tid && !tm.iconPath.isEmpty() && QFileInfo::exists(tm.iconPath)) return tm.iconPath;
+            if (tm.id == id && !tm.iconPath.isEmpty() && QFileInfo::exists(tm.iconPath)) return tm.iconPath;
         }
     } else if (appId.startsWith("tapp:")) {
-        QString tid = appId.mid(5);
+        QString id = appId.mid(5);
         for (const auto& tm : m_tapps) {
-            if (tm.id == tid) {
-                for (const QString& cand : QStringList{"icon.png", "icon.svg", "icon.webp", "icon.jpg"}) {
-                    QString p = QDir(tm.installDir).filePath(cand);
-                    if (QFileInfo::exists(p)) return p;
-                }
-                break;
+            if (tm.id != id) continue;
+            for (const QString& c : QStringList{"icon.png", "icon.svg", "icon.webp", "icon.jpg"}) {
+                QString p = QDir(tm.installDir).filePath(c);
+                if (QFileInfo::exists(p)) return p;
             }
+            break;
         }
     } else if (!appId.startsWith("plugin:")) {
         if (!m_iconThemeName.isEmpty()) {
-            QString themed = resolveFreedesktopIconFile(appId);
-            if (!themed.isEmpty()) return themed;
+            QString th = resolveFreedesktopIconFile(appId);
+            if (!th.isEmpty()) return th;
         }
-        for (const QString& ext : QStringList{"png", "svg", "webp", "jpg", "ico"}) {
-            QString assetIco = findAssetPath("icons/" + appId + "." + ext);
-            if (!assetIco.isEmpty()) return assetIco;
-        }
+        return findAssetIcon({appId});
     }
     return {};
 }
 
 QPixmap DesktopShell::blurPixmap(const QPixmap& src, int radius) {
     if (src.isNull() || radius <= 0) return src;
-    QSize smallSize(qMax(1, src.width() / 4), qMax(1, src.height() / 4));
-    QPixmap small = src.scaled(smallSize, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+    QSize smallSz(qMax(1, src.width() / 4), qMax(1, src.height() / 4));
+    QPixmap small = src.scaled(smallSz, Qt::IgnoreAspectRatio, Qt::FastTransformation);
 
     QGraphicsScene scene;
     QGraphicsPixmapItem item(small);
@@ -812,19 +894,16 @@ QPixmap DesktopShell::blurPixmap(const QPixmap& src, int radius) {
     item.setGraphicsEffect(blur);
     scene.addItem(&item);
 
-    QPixmap result(smallSize);
-    result.fill(Qt::transparent);
-    QPainter painter(&result);
-    scene.render(&painter, QRectF(), QRectF(0, 0, smallSize.width(), smallSize.height()));
-    painter.end();
-
-    return result.scaled(src.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QPixmap out(smallSz);
+    out.fill(Qt::transparent);
+    QPainter p(&out);
+    scene.render(&p, QRectF(), QRectF(0, 0, smallSz.width(), smallSz.height()));
+    p.end();
+    return out.scaled(src.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
 QString DesktopShell::currentBaseKey() const {
-    return QString("%1|%2|%3").arg(m_theme.darkMode ? 1 : 0)
-                              .arg(m_theme.backdropPreset)
-                              .arg(m_theme.wallpaperPath);
+    return QString("%1|%2|%3").arg(m_theme.darkMode ? 1 : 0).arg(m_theme.backdropPreset, m_theme.wallpaperPath);
 }
 
 void DesktopShell::rebuildBlurredBackdrop() {
@@ -847,20 +926,17 @@ void DesktopShell::rebuildBlurredBackdrop() {
 void DesktopShell::rebuildBackdrops(bool deferBlur) {
     if (!m_desktop || m_desktop->width() <= 0 || m_desktop->height() <= 0) return;
     QSize sz = m_desktop->size();
-    QString baseKey = currentBaseKey();
+    QString key = currentBaseKey();
 
-    bool needsBaseRebuild = (sz != m_lastBackdropSize || baseKey != m_lastBaseKey || m_renderedBackdrop.isNull());
-    if (needsBaseRebuild) {
+    bool needBase = (sz != m_lastBackdropSize || key != m_lastBaseKey || m_renderedBackdrop.isNull());
+    if (needBase) {
         m_lastBackdropSize = sz;
-        m_lastBaseKey = baseKey;
+        m_lastBaseKey = key;
 
         if (m_theme.backdropPreset == "image" && !m_wallpaperRaw.isNull()) {
-            QPixmap scaled = m_wallpaperRaw.scaled(
-                sz, Qt::KeepAspectRatioByExpanding,
+            QPixmap sc = m_wallpaperRaw.scaled(sz, Qt::KeepAspectRatioByExpanding,
                 deferBlur ? Qt::FastTransformation : Qt::SmoothTransformation);
-            int x = (scaled.width() - sz.width()) / 2;
-            int y = (scaled.height() - sz.height()) / 2;
-            m_renderedBackdrop = scaled.copy(x, y, sz.width(), sz.height());
+            m_renderedBackdrop = sc.copy((sc.width() - sz.width()) / 2, (sc.height() - sz.height()) / 2, sz.width(), sz.height());
         } else {
             m_renderedBackdrop = QPixmap(sz);
             QPainter p(&m_renderedBackdrop);
@@ -909,26 +985,23 @@ void DesktopShell::rebuildBackdrops(bool deferBlur) {
         m_wallpaperLabel->setPixmap(m_renderedBackdrop);
     }
 
-    bool blurChanged = (m_theme.glassBlur != m_lastBlurRadius) || needsBaseRebuild || m_blurredBackdrop.isNull();
     if (!m_theme.glassEnabled || m_theme.hibernateMode) {
         m_blurDebounce->stop();
-        m_blurredBackdrop = QPixmap();
-        m_lastBlurRadius = -1;
-        if (m_taskbar) m_taskbar->update();
-    } else if (blurChanged) {
-        if (deferBlur && !m_blurredBackdrop.isNull()) {
-            m_blurDebounce->start();
-        } else {
-            m_blurDebounce->stop();
-            rebuildBlurredBackdrop();
+        if (!m_blurredBackdrop.isNull()) {
+            m_blurredBackdrop = QPixmap();
+            m_lastBlurRadius = -1;
+            if (m_taskbar) m_taskbar->update();
         }
+    } else if (m_theme.glassBlur != m_lastBlurRadius || needBase || m_blurredBackdrop.isNull()) {
+        if (deferBlur && !m_blurredBackdrop.isNull()) m_blurDebounce->start();
+        else { m_blurDebounce->stop(); rebuildBlurredBackdrop(); }
     }
 }
 
 void DesktopShell::applyCustomCursor(bool enabled) {
     if (!enabled) { unsetCursor(); return; }
-    auto [pm, hotspot] = OSIcons::cursorPixmap(m_theme);
-    setCursor(QCursor(pm, hotspot.x(), hotspot.y()));
+    auto [pm, hot] = OSIcons::cursorPixmap(m_theme);
+    setCursor(QCursor(pm, hot.x(), hot.y()));
 }
 
 void DesktopShell::buildUI() {
@@ -952,24 +1025,18 @@ void DesktopShell::buildUI() {
     m_selBoxOverlay = new SelectionBoxOverlay(m_desktop);
 
     m_shotFlash = new ScreenshotFlashOverlay(m_desktop);
-    m_shotFlash->onVisibilityChanged = [this](bool) {
-        updateEmbeddedX11Masks(true);
-    };
+    m_shotFlash->onVisibilityChanged = [this](bool) { updateEmbeddedX11Masks(true); };
+
     m_snipOverlay = new RegionSnipOverlay(this);
-    m_snipOverlay->onVisibilityChanged = [this](bool) {
-        updateEmbeddedX11Masks(true);
-    };
-    m_snipOverlay->onCaptured = [this](const QPixmap& cropped, const QPixmap& fullFrozen, const QRect& region) {
-        QApplication::clipboard()->setPixmap(cropped);
-        QString fileName = "snip_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".png";
-        QString dest = QDir(activeDesktopDir()).filePath(fileName);
-        if (m_shotFlash && m_desktop) {
-            m_shotFlash->trigger(m_desktop->rect(), fullFrozen, region);
-        }
-        if (cropped.save(dest, "PNG")) {
+    m_snipOverlay->onVisibilityChanged = [this](bool) { updateEmbeddedX11Masks(true); };
+    m_snipOverlay->onCaptured = [this](const QPixmap& crop, const QPixmap& full, const QRect& rc) {
+        QApplication::clipboard()->setPixmap(crop);
+        QString dest = QDir(activeDesktopDir()).filePath("snip_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".png");
+        if (m_shotFlash && m_desktop) m_shotFlash->trigger(m_desktop->rect(), full, rc);
+        if (crop.save(dest, "PNG")) {
             rebuildDesktopIcons();
-            QTimer::singleShot(250, this, [this, cropped, dest]() {
-                showCaptureToast(cropped, "Area Snip Saved & Copied", dest);
+            QTimer::singleShot(240, this, [this, crop, dest]() {
+                showCaptureToast(crop, "Area Snip Saved", dest);
             });
         }
     };
@@ -978,8 +1045,8 @@ void DesktopShell::buildUI() {
     m_loginOverlay->backdropProvider = [this]() -> const QPixmap* {
         return !m_blurredBackdrop.isNull() ? &m_blurredBackdrop : &m_renderedBackdrop;
     };
-    m_loginOverlay->onSignedIn = [this](const QString& username) {
-        m_accounts.activeUsername = username;
+    m_loginOverlay->onSignedIn = [this](const QString& user) {
+        m_accounts.activeUsername = user;
         m_accounts.save();
         refreshAccountBadge();
         updateEmbeddedX11Masks(true);
@@ -1002,7 +1069,9 @@ void DesktopShell::buildUI() {
     auto* stText = new QVBoxLayout();
     stText->setSpacing(2);
     m_shotTitle = new QLabel("Screenshot Saved", m_shotToast);
+    m_shotTitle->setTextFormat(Qt::PlainText);
     m_shotSub = new QLabel("", m_shotToast);
+    m_shotSub->setTextFormat(Qt::PlainText);
     stText->addWidget(m_shotTitle);
     stText->addWidget(m_shotSub);
     stLay->addLayout(stText);
@@ -1031,8 +1100,10 @@ void DesktopShell::buildUI() {
     spLay->setContentsMargins(14, 12, 14, 12);
     spLay->setSpacing(8);
 
-    m_sharePromptTitle = new QLabel("Site wants to share your T OS screen", m_sharePrompt);
+    m_sharePromptTitle = new QLabel("Screen share request", m_sharePrompt);
+    m_sharePromptTitle->setTextFormat(Qt::PlainText);
     m_sharePromptTitle->setWordWrap(true);
+    m_sharePromptTitle->setMaximumHeight(52);
     spLay->addWidget(m_sharePromptTitle);
 
     m_sharePromptImg = new QLabel(m_sharePrompt);
@@ -1041,19 +1112,18 @@ void DesktopShell::buildUI() {
     m_sharePromptImg->setStyleSheet("background: #09090b; border-radius: 7px;");
     spLay->addWidget(m_sharePromptImg, 0, Qt::AlignCenter);
 
-    auto* spHint = new QLabel("T OS Desktop (Window Only) · Host desktop stays private", m_sharePrompt);
-    spHint->setAlignment(Qt::AlignCenter);
-    spHint->setStyleSheet("color: #a1a1aa; font-size: 10px; background: transparent;");
-    spLay->addWidget(spHint);
+    m_sharePromptHint = new QLabel("T OS desktop only", m_sharePrompt);
+    m_sharePromptHint->setAlignment(Qt::AlignCenter);
+    spLay->addWidget(m_sharePromptHint);
 
     auto* spBtnRow = new QHBoxLayout();
     spBtnRow->setSpacing(8);
     spBtnRow->addStretch();
-    m_sharePromptDeny  = new QPushButton("Deny", m_sharePrompt);
-    m_sharePromptAllow = new QPushButton("Share Screen", m_sharePrompt);
+    m_sharePromptDeny = new QPushButton("Deny", m_sharePrompt);
+    m_sharePromptAllow = new QPushButton("Share", m_sharePrompt);
     m_sharePromptDeny->setCursor(Qt::PointingHandCursor);
     m_sharePromptAllow->setCursor(Qt::PointingHandCursor);
-    connect(m_sharePromptDeny,  &QPushButton::clicked, this, [this]() { dismissSharePrompt(false); });
+    connect(m_sharePromptDeny, &QPushButton::clicked, this, [this]() { dismissSharePrompt(false); });
     connect(m_sharePromptAllow, &QPushButton::clicked, this, [this]() { dismissSharePrompt(true); });
     spBtnRow->addWidget(m_sharePromptDeny);
     spBtnRow->addWidget(m_sharePromptAllow);
@@ -1073,7 +1143,8 @@ void DesktopShell::buildUI() {
     auto* snDot = new QLabel(m_shareNotif);
     snDot->setFixedSize(8, 8);
     snDot->setStyleSheet("background: #10b981; border-radius: 4px;");
-    m_shareNotifTitle = new QLabel("Sharing T OS", m_shareNotif);
+    m_shareNotifTitle = new QLabel("Sharing", m_shareNotif);
+    m_shareNotifTitle->setTextFormat(Qt::PlainText);
     m_shareNotifHide = new QPushButton("Hide", m_shareNotif);
     m_shareNotifStop = new QPushButton("Stop", m_shareNotif);
     m_shareNotifHide->setCursor(Qt::PointingHandCursor);
@@ -1107,29 +1178,24 @@ void DesktopShell::buildUI() {
     sbLay->setContentsMargins(10, 6, 8, 6);
     sbLay->setSpacing(8);
 
-    auto* sbGrip = new QLabel("⋮⋮", m_shareBar);
+    auto* sbGrip = new QLabel("::", m_shareBar);
     sbGrip->setStyleSheet("color: #71717a; font-size: 12px; font-weight: 700; background: transparent;");
     auto* sbDot = new QLabel(m_shareBar);
     sbDot->setFixedSize(8, 8);
     sbDot->setStyleSheet("background: #10b981; border-radius: 4px;");
-    m_shareBarLbl = new QLabel("Sharing T OS", m_shareBar);
+    m_shareBarLbl = new QLabel("Sharing", m_shareBar);
+    m_shareBarLbl->setTextFormat(Qt::PlainText);
 
     m_shareBarPrevBtn = new QPushButton("Preview", m_shareBar);
     m_shareBarHideBtn = new QPushButton("Hide", m_shareBar);
     m_shareBarStopBtn = new QPushButton("Stop", m_shareBar);
-    for (auto* b : {m_shareBarPrevBtn, m_shareBarHideBtn, m_shareBarStopBtn}) {
-        b->setCursor(Qt::PointingHandCursor);
-    }
+    for (auto* b : {m_shareBarPrevBtn, m_shareBarHideBtn, m_shareBarStopBtn}) b->setCursor(Qt::PointingHandCursor);
+
     connect(m_shareBarPrevBtn, &QPushButton::clicked, this, [this]() {
         if (!m_shareNotif) return;
-        if (m_shareNotif->isVisible()) {
-            m_shareNotifUserHidden = true;
-            m_shareNotif->hide();
-        } else {
-            m_shareNotifUserHidden = false;
-            m_shareNotif->show();
-            positionShareOverlays();
-        }
+        m_shareNotifUserHidden = m_shareNotif->isVisible();
+        m_shareNotif->setVisible(!m_shareNotifUserHidden);
+        if (!m_shareNotifUserHidden) positionShareOverlays();
         updateEmbeddedX11Masks(false);
     });
     connect(m_shareBarHideBtn, &QPushButton::clicked, this, [this]() {
@@ -1175,26 +1241,21 @@ void DesktopShell::buildUI() {
     tb->addWidget(m_hibBadge);
 
     m_recBtn = new QPushButton("STOP 00:00", m_taskbar);
-    m_recBtn->setToolTip("Stop Screen Recording (Ctrl+Shift+R)");
+    m_recBtn->setToolTip("Stop recording (Ctrl+Shift+R)");
     m_recBtn->setCursor(Qt::PointingHandCursor);
     m_recBtn->hide();
     connect(m_recBtn, &QPushButton::clicked, this, &DesktopShell::toggleScreenRecording);
     tb->addWidget(m_recBtn);
 
-    m_shareBtn = new QPushButton("LIVE · Share", m_taskbar);
-    m_shareBtn->setToolTip("T OS screen is being shared — click to show/hide floating bar");
+    m_shareBtn = new QPushButton("LIVE", m_taskbar);
+    m_shareBtn->setToolTip("Toggle screen share bar");
     m_shareBtn->setCursor(Qt::PointingHandCursor);
     m_shareBtn->hide();
     connect(m_shareBtn, &QPushButton::clicked, this, [this]() {
         if (!m_shareActive || !m_shareBar) return;
-        if (m_shareBar->isVisible()) {
-            m_shareBarHidden = true;
-            m_shareBar->hide();
-        } else {
-            m_shareBarHidden = false;
-            m_shareBar->show();
-            positionShareOverlays();
-        }
+        m_shareBarHidden = m_shareBar->isVisible();
+        m_shareBar->setVisible(!m_shareBarHidden);
+        if (!m_shareBarHidden) positionShareOverlays();
         updateEmbeddedX11Masks(false);
     });
     tb->addWidget(m_shareBtn);
@@ -1241,7 +1302,7 @@ void DesktopShell::buildUI() {
     m_smUserLbl = new QLabel("T OS User", m_smUserBtn);
     m_smUserLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
 
-    m_smUserCaret = new QLabel("▾", m_smUserBtn);
+    m_smUserCaret = new QLabel("v", m_smUserBtn);
     m_smUserCaret->setAttribute(Qt::WA_TransparentForMouseEvents);
 
     ubLay->addWidget(m_smAvatar);
@@ -1268,7 +1329,7 @@ void DesktopShell::buildUI() {
     });
 
     m_smSettingsQuick = new QPushButton("CFG", m_smTopBar);
-    m_smSettingsQuick->setToolTip("System Settings");
+    m_smSettingsQuick->setToolTip("Settings");
     m_smSettingsQuick->setCursor(Qt::PointingHandCursor);
     m_smSettingsQuick->setFixedSize(34, 28);
     connect(m_smSettingsQuick, &QPushButton::clicked, this, [this]() {
@@ -1277,13 +1338,13 @@ void DesktopShell::buildUI() {
     });
 
     m_smSnipQuick = new QPushButton("SNIP", m_smTopBar);
-    m_smSnipQuick->setToolTip("Area Screenshot (Ctrl+Shift+A)");
+    m_smSnipQuick->setToolTip("Area Snip (Ctrl+Shift+A)");
     m_smSnipQuick->setCursor(Qt::PointingHandCursor);
     m_smSnipQuick->setFixedSize(40, 28);
     connect(m_smSnipQuick, &QPushButton::clicked, this, &DesktopShell::startRegionScreenshot);
 
     m_smShotQuick = new QPushButton("SC", m_smTopBar);
-    m_smShotQuick->setToolTip("Full Screenshot (Ctrl+Shift+S)");
+    m_smShotQuick->setToolTip("Screenshot (Ctrl+Shift+S)");
     m_smShotQuick->setCursor(Qt::PointingHandCursor);
     m_smShotQuick->setFixedSize(32, 28);
     connect(m_smShotQuick, &QPushButton::clicked, this, &DesktopShell::takeDesktopScreenshot);
@@ -1324,7 +1385,6 @@ void DesktopShell::buildUI() {
     m_startGridLayout->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     m_startScroll->setWidget(m_startGridContent);
     bodyRow->addWidget(m_startScroll, 1);
-
     smRoot->addLayout(bodyRow, 1);
 
     m_smFooter = new QFrame(m_startMenu);
@@ -1332,11 +1392,11 @@ void DesktopShell::buildUI() {
     footLay->setContentsMargins(12, 6, 12, 6);
     footLay->setSpacing(6);
 
-    m_smTabApps   = new QPushButton("Applications", m_smFooter);
+    m_smTabApps = new QPushButton("Applications", m_smFooter);
     m_smTabPlaces = new QPushButton("Places", m_smFooter);
     m_smHibernateBtn = new QPushButton("Sleep", m_smFooter);
-    m_smRestartBtn   = new QPushButton("Restart", m_smFooter);
-    m_quitBtn        = new QPushButton("Shut Down", m_smFooter);
+    m_smRestartBtn = new QPushButton("Restart", m_smFooter);
+    m_quitBtn = new QPushButton("Shut Down", m_smFooter);
 
     for (auto* b : {m_smTabApps, m_smTabPlaces, m_smHibernateBtn, m_smRestartBtn, m_quitBtn}) {
         b->setCursor(Qt::PointingHandCursor);
@@ -1378,7 +1438,8 @@ void DesktopShell::buildUI() {
 
     auto* netRow = new QHBoxLayout();
     netRow->setSpacing(8);
-    m_netLabel = new QLabel("Network: Checking...", m_controlPopup);
+    m_netLabel = new QLabel("Network: ...", m_controlPopup);
+    m_netLabel->setTextFormat(Qt::PlainText);
     m_netLabel->setStyleSheet("font-size: 12px; font-weight: 600; background: transparent;");
     m_wifiBtn = new QPushButton("Wi-Fi...", m_controlPopup);
     m_wifiBtn->setCursor(Qt::PointingHandCursor);
@@ -1394,48 +1455,47 @@ void DesktopShell::buildUI() {
     netRow->addWidget(m_wifiBtn);
     cpLay->addLayout(netRow);
 
-    auto addSliderRow = [&](const QString& title, int minV, QSlider*& slider, QLabel*& valLbl) {
+    auto addSlider = [&](const QString& title, int minV, QSlider*& sl, QLabel*& val) {
         auto* row = new QHBoxLayout();
         auto* lbl = new QLabel(title, m_controlPopup);
         lbl->setFixedWidth(72);
         lbl->setStyleSheet("font-size: 11px; background: transparent;");
-        slider = new QSlider(Qt::Horizontal, m_controlPopup);
-        slider->setRange(minV, 100);
-        valLbl = new QLabel("--%", m_controlPopup);
-        valLbl->setFixedWidth(36);
-        valLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valLbl->setStyleSheet("font-size: 11px; background: transparent;");
+        sl = new QSlider(Qt::Horizontal, m_controlPopup);
+        sl->setRange(minV, 100);
+        val = new QLabel("--%", m_controlPopup);
+        val->setFixedWidth(36);
+        val->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        val->setStyleSheet("font-size: 11px; background: transparent;");
         row->addWidget(lbl);
-        row->addWidget(slider, 1);
-        row->addWidget(valLbl);
+        row->addWidget(sl, 1);
+        row->addWidget(val);
         cpLay->addLayout(row);
     };
+    addSlider("Volume", 0, m_volSlider, m_volVal);
+    addSlider("Brightness", 20, m_briSlider, m_briVal);
 
-    addSliderRow("Volume", 0, m_volSlider, m_volVal);
-    addSliderRow("Brightness", 20, m_briSlider, m_briVal);
-
-    auto* volDebounce = new QTimer(this);
-    volDebounce->setSingleShot(true);
-    volDebounce->setInterval(35);
-    connect(volDebounce, &QTimer::timeout, this, [this]() {
+    auto* volDeb = new QTimer(this);
+    volDeb->setSingleShot(true);
+    volDeb->setInterval(35);
+    connect(volDeb, &QTimer::timeout, this, [this]() {
         if (m_volSlider) tos_set_volume(m_volSlider->value());
     });
 
-    auto* briDebounce = new QTimer(this);
-    briDebounce->setSingleShot(true);
-    briDebounce->setInterval(35);
-    connect(briDebounce, &QTimer::timeout, this, [this]() {
+    auto* briDeb = new QTimer(this);
+    briDeb->setSingleShot(true);
+    briDeb->setInterval(35);
+    connect(briDeb, &QTimer::timeout, this, [this]() {
         if (m_briSlider) tos_set_brightness(qBound(20, m_briSlider->value(), 100));
     });
 
-    connect(m_volSlider, &QSlider::valueChanged, this, [this, volDebounce](int v) {
+    connect(m_volSlider, &QSlider::valueChanged, this, [this, volDeb](int v) {
         m_volVal->setText(QString::number(v) + "%");
-        volDebounce->start();
+        volDeb->start();
     });
-    connect(m_briSlider, &QSlider::valueChanged, this, [this, briDebounce](int v) {
+    connect(m_briSlider, &QSlider::valueChanged, this, [this, briDeb](int v) {
         int safeV = qBound(20, v, 100);
         m_briVal->setText(QString::number(safeV) + "%");
-        briDebounce->start();
+        briDeb->start();
     });
 
     m_desktop->onLeftClick = [this](bool ctrlHeld) {
@@ -1480,8 +1540,8 @@ void DesktopShell::buildUI() {
                                  m_desktop->height() - currentTaskbarH() - m_controlPopup->height() - 10);
         }
         positionShareOverlays();
-        for (auto* embed : m_x11Embeds) {
-            if (embed) embed->syncPosition();
+        for (auto* emb : m_x11Embeds) {
+            if (emb) emb->syncPosition();
         }
         updateEmbeddedX11Masks(false);
     };
@@ -1495,20 +1555,20 @@ void DesktopShell::buildUI() {
         connect(newMenu->addAction("Text File (.txt)"), &QAction::triggered, this, [this]() {
             createDesktopFile("txt", "notes.txt");
         });
-        connect(newMenu->addAction("T OS Script (.tos)"), &QAction::triggered, this, [this]() {
-            createDesktopFile("tos", "app.tos", "window \"My App\" 360 240\ntext \"Hello from T OS!\"\n");
+        connect(newMenu->addAction("Script (.tos)"), &QAction::triggered, this, [this]() {
+            createDesktopFile("tos", "app.tos", "window \"App\" 360 240\ntext \"Ready\"\n");
         });
-        connect(newMenu->addAction("Python Script (.py)"), &QAction::triggered, this, [this]() {
-            createDesktopFile("py", "script.py", "print(\"Hello from T OS!\")\n");
+        connect(newMenu->addAction("Python (.py)"), &QAction::triggered, this, [this]() {
+            createDesktopFile("py", "script.py", "print(\"hello\")\n");
         });
-        connect(newMenu->addAction("C++ Source (.cpp)"), &QAction::triggered, this, [this]() {
-            createDesktopFile("cpp", "main.cpp", "#include <iostream>\nint main() { std::cout << \"Hello!\\n\"; }\n");
+        connect(newMenu->addAction("C++ (.cpp)"), &QAction::triggered, this, [this]() {
+            createDesktopFile("cpp", "main.cpp", "#include <iostream>\nint main() { return 0; }\n");
         });
 
         connect(menu.addAction("New Folder"), &QAction::triggered, this, &DesktopShell::createDesktopFolder);
-        QAction* actPasteDesk = menu.addAction("Paste");
-        actPasteDesk->setEnabled(OSClipboard::hasFiles());
-        connect(actPasteDesk, &QAction::triggered, this, &DesktopShell::pasteToDesktop);
+        QAction* actPaste = menu.addAction("Paste");
+        actPaste->setEnabled(OSClipboard::hasFiles());
+        connect(actPaste, &QAction::triggered, this, &DesktopShell::pasteToDesktop);
         menu.addSeparator();
 
         if (!m_hiddenApps.isEmpty()) {
@@ -1525,22 +1585,21 @@ void DesktopShell::buildUI() {
         }
 
         connect(menu.addAction("Auto-Arrange Icons"), &QAction::triggered, this, &DesktopShell::autoArrangeDesktopIcons);
-        connect(menu.addAction("Open Installer"), &QAction::triggered, this, [this]() {
-            launchApp(findAppSpec("installer"));
-        });
-        QAction* actSnip = menu.addAction("Screenshot Area (Ctrl+Shift+A)");
-        QAction* actShot = menu.addAction("Take Screenshot (Ctrl+Shift+S)");
-        connect(menu.addAction(m_recording ? "Stop Screen Recording" : "Record Screen (Ctrl+Shift+R)"),
+        connect(menu.addAction("Installer"), &QAction::triggered, this, [this]() { launchApp(findAppSpec("installer")); });
+        QAction* actSnip = menu.addAction("Area Snip (Ctrl+Shift+A)");
+        QAction* actShot = menu.addAction("Screenshot (Ctrl+Shift+S)");
+        connect(menu.addAction(m_recording ? "Stop Recording" : "Record Screen (Ctrl+Shift+R)"),
                 &QAction::triggered, this, &DesktopShell::toggleScreenRecording);
         menu.addSeparator();
         connect(menu.addAction("Change Wallpaper..."), &QAction::triggered, this, &DesktopShell::chooseWallpaper);
-        connect(menu.addAction("Icon & Theme Packs..."), &QAction::triggered, this, &DesktopShell::openAppearancePacksDialog);
-        connect(menu.addAction("Settings"), &QAction::triggered, this, [this]() {
-            launchApp(findAppSpec("settings"));
-        });
-        connect(menu.addAction("Toggle Fullscreen (F11)"), &QAction::triggered, this, [this]() {
-            isFullScreen() ? showNormal() : showFullScreen();
-        });
+        connect(menu.addAction("Themes & Icons..."), &QAction::triggered, this, &DesktopShell::openAppearancePacksDialog);
+        connect(menu.addAction("Settings"), &QAction::triggered, this, [this]() { launchApp(findAppSpec("settings")); });
+        if (!isStandaloneOS()) {
+            connect(menu.addAction("Toggle Fullscreen (F11)"), &QAction::triggered, this, [this]() {
+                isFullScreen() ? showNormal() : showFullScreen();
+            });
+        }
+
         QAction* chosen = menu.exec(globalPos);
         if (chosen == actSnip) startRegionScreenshot();
         else if (chosen == actShot) takeDesktopScreenshot();
@@ -1549,6 +1608,7 @@ void DesktopShell::buildUI() {
 
 void DesktopShell::applyThemeAll(bool save) {
     if (m_desktop) m_desktop->setTargetIntervalMs(m_theme.frameIntervalMs());
+
     QString cursorKey = QString("%1|%2|%3|%4|%5|%6")
         .arg(m_theme.customCursor ? 1 : 0).arg(m_theme.darkMode ? 1 : 0)
         .arg(m_theme.cursorStyle).arg(m_theme.cursorSize)
@@ -1557,6 +1617,7 @@ void DesktopShell::applyThemeAll(bool save) {
         m_lastCursorKey = cursorKey;
         applyCustomCursor(m_theme.customCursor);
     }
+
     rebuildBackdrops(true);
 
     QString fontKey = QString("%1|%2").arg(m_theme.fontFamily, m_theme.customFontPath);
@@ -1564,26 +1625,25 @@ void DesktopShell::applyThemeAll(bool save) {
         m_lastFontKey = fontKey;
         if (!m_theme.customFontPath.isEmpty() && QFileInfo::exists(m_theme.customFontPath)) {
             QString loaded = loadCustomFontFile(m_theme.customFontPath);
-            if (!loaded.isEmpty() && m_theme.fontFamily.isEmpty()) {
-                m_theme.fontFamily = loaded;
-            }
+            if (!loaded.isEmpty() && m_theme.fontFamily.isEmpty()) m_theme.fontFamily = loaded;
         }
-        QFont appFont = qApp->font();
-        appFont.setFamily(m_theme.fontFamily.trimmed().isEmpty() ? m_defaultFontFamily : m_theme.fontFamily.trimmed());
-        qApp->setFont(appFont);
+        QFont f = qApp->font();
+        f.setFamily(m_theme.fontFamily.trimmed().isEmpty() ? m_defaultFontFamily : m_theme.fontFamily.trimmed());
+        qApp->setFont(f);
         for (auto* icon : m_desktopIcons) icon->update();
     }
 
-    QString appStyleKey = QString("%1|%2|%3").arg(m_theme.darkMode ? 1 : 0).arg(m_theme.accentHex, m_theme.fontFamily);
+    QString appStyleKey = QString("%1|%2|%3|%4")
+        .arg(m_theme.darkMode ? 1 : 0).arg(m_theme.effectiveAccent(), m_theme.fontFamily)
+        .arg(m_theme.sandboxMode ? 1 : 0);
     if (appStyleKey != m_lastAppStyleKey) {
         m_lastAppStyleKey = appStyleKey;
-
         QPalette pal;
         if (m_theme.darkMode) {
-            pal.setColor(QPalette::Window, QColor("#18181c"));
+            pal.setColor(QPalette::Window, QColor("#18181d"));
             pal.setColor(QPalette::WindowText, QColor("#f4f4f5"));
-            pal.setColor(QPalette::Base, QColor("#24242b"));
-            pal.setColor(QPalette::AlternateBase, QColor("#1f1f26"));
+            pal.setColor(QPalette::Base, QColor("#23232a"));
+            pal.setColor(QPalette::AlternateBase, QColor("#1e1e24"));
             pal.setColor(QPalette::Text, QColor("#f4f4f5"));
             pal.setColor(QPalette::Button, QColor("#27272f"));
             pal.setColor(QPalette::ButtonText, QColor("#f4f4f5"));
@@ -1591,10 +1651,10 @@ void DesktopShell::applyThemeAll(bool save) {
         } else {
             pal.setColor(QPalette::Window, QColor("#ffffff"));
             pal.setColor(QPalette::WindowText, QColor("#18181b"));
-            pal.setColor(QPalette::Base, QColor("#f4f4f5"));
+            pal.setColor(QPalette::Base, QColor("#f4f4f6"));
             pal.setColor(QPalette::AlternateBase, QColor("#fafafa"));
             pal.setColor(QPalette::Text, QColor("#18181b"));
-            pal.setColor(QPalette::Button, QColor("#f4f4f5"));
+            pal.setColor(QPalette::Button, QColor("#f4f4f6"));
             pal.setColor(QPalette::ButtonText, QColor("#18181b"));
             pal.setColor(QPalette::PlaceholderText, QColor("#71717a"));
         }
@@ -1603,61 +1663,6 @@ void DesktopShell::applyThemeAll(bool save) {
         qApp->setPalette(pal);
         qApp->setStyleSheet(buildGlobalDialogStyle(m_theme));
     }
-
-    if (m_shotToast) {
-        m_shotToast->setStyleSheet(QString(
-            "QFrame#ShotToast { background: %1; border: 1px solid %2; border-radius: 10px; }")
-            .arg(m_theme.darkMode ? "rgba(20,20,25,238)" : "rgba(255,255,255,245)", m_theme.borderHex()));
-        m_shotTitle->setStyleSheet(QString("color: %1; font-size: 12px; font-weight: 700; background: transparent;").arg(m_theme.textPrimary()));
-        m_shotSub->setStyleSheet(QString("color: %1; font-size: 10px; background: transparent;").arg(m_theme.textSecondary()));
-        m_shotOpenBtn->setStyleSheet(QString(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 600; }"
-            "QPushButton:hover { background: %3; }")
-            .arg(m_theme.effectiveAccent(), m_theme.accentButtonText(), m_theme.accentHoverHex()));
-    }
-    if (m_sharePrompt) {
-        m_sharePrompt->setStyleSheet(QString(
-            "QFrame#SharePrompt { background: %1; border: 1px solid %2; border-radius: 12px; }")
-            .arg(m_theme.darkMode ? "rgba(18,19,25,244)" : "rgba(255,255,255,248)", m_theme.borderHex()));
-        m_sharePromptTitle->setStyleSheet(QString("color: %1; font-size: 13px; font-weight: 700; background: transparent;").arg(m_theme.textPrimary()));
-        m_sharePromptDeny->setStyleSheet(QString(
-            "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 7px; padding: 6px 14px; font-size: 11px; font-weight: 600; }"
-            "QPushButton:hover { border-color: %4; }")
-            .arg(m_theme.surfaceElevated(), m_theme.textPrimary(), m_theme.borderHex(), m_theme.effectiveAccent()));
-        m_sharePromptAllow->setStyleSheet(QString(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 7px; padding: 6px 14px; font-size: 11px; font-weight: 700; }"
-            "QPushButton:hover { background: %3; }")
-            .arg(m_theme.effectiveAccent(), m_theme.accentButtonText(), m_theme.accentHoverHex()));
-    }
-    if (m_shareNotif) {
-        m_shareNotif->setStyleSheet(QString(
-            "QFrame#ShareNotif { background: %1; border: 1px solid rgba(16,185,129,165); border-radius: 10px; }")
-            .arg(m_theme.darkMode ? "rgba(18,19,25,240)" : "rgba(255,255,255,245)"));
-        m_shareNotifTitle->setStyleSheet(QString("color: %1; font-size: 10px; font-weight: 700; background: transparent;").arg(m_theme.textPrimary()));
-        m_shareNotifHide->setStyleSheet(QString(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 4px; padding: 2px 7px; font-size: 10px; font-weight: 600; }"
-            "QPushButton:hover { background: %3; }")
-            .arg(m_theme.hoverOverlay(), m_theme.textPrimary(), m_theme.borderHex()));
-        m_shareNotifStop->setStyleSheet(
-            "QPushButton { background: #dc2626; color: #ffffff; border: none; border-radius: 4px; padding: 2px 8px; font-size: 10px; font-weight: 700; }"
-            "QPushButton:hover { background: #b91c1c; }");
-    }
-    if (m_shareBar) {
-        m_shareBar->setStyleSheet(QString(
-            "QFrame#ShareBar { background: %1; border: 1px solid rgba(16,185,129,185); border-radius: 11px; }")
-            .arg(m_theme.darkMode ? "rgba(18,19,25,242)" : "rgba(255,255,255,246)"));
-        m_shareBarLbl->setStyleSheet(QString("color: %1; font-size: 11px; font-weight: 700; background: transparent;").arg(m_theme.textPrimary()));
-        QString sbSubCss = QString(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 6px; padding: 4px 9px; font-size: 10px; font-weight: 600; }"
-            "QPushButton:hover { background: %3; }")
-            .arg(m_theme.hoverOverlay(), m_theme.textPrimary(), m_theme.borderHex());
-        m_shareBarPrevBtn->setStyleSheet(sbSubCss);
-        m_shareBarHideBtn->setStyleSheet(sbSubCss);
-        m_shareBarStopBtn->setStyleSheet(
-            "QPushButton { background: #dc2626; color: #ffffff; border: none; border-radius: 6px; padding: 4px 10px; font-size: 10px; font-weight: 700; }"
-            "QPushButton:hover { background: #b91c1c; }");
-    }
-    updateRecordButtonStyle();
 
     QString iconLayoutKey = QString("%1|%2|%3|%4|%5")
         .arg(m_theme.desktopScale, 0, 'f', 2).arg(m_theme.iconSize)
@@ -1672,159 +1677,203 @@ void DesktopShell::applyThemeAll(bool save) {
         layoutDesktopIcons();
     }
 
-    m_perfHud->setStyleSheet(QString(
-        "background: %1; color: %2; border: 1px solid %3; border-radius: 7px; "
-        "padding: 4px 10px; font-family: monospace; font-size: 11px; font-weight: 600;")
-        .arg(m_theme.darkMode ? "rgba(14,14,18,210)" : "rgba(255,255,255,220)",
-             m_theme.textPrimary(), m_theme.borderHex()));
-    updatePerfHud();
+    QString chromeKey = QString("%1|%2|%3|%4|%5|%6|%7|%8")
+        .arg(m_theme.darkMode ? 1 : 0).arg(m_theme.glassEnabled ? 1 : 0)
+        .arg(m_theme.hibernateMode ? 1 : 0).arg(m_theme.effectiveAccent())
+        .arg(m_theme.cornerRadius).arg(m_theme.taskbarHeight)
+        .arg(m_theme.taskbarOpacity).arg(m_theme.desktopScale, 0, 'f', 2);
 
-    positionTaskbar();
-    int tbAlpha = qBound(30, qRound((m_theme.taskbarOpacity / 100.0) * 255.0), 255);
-    m_taskbar->setGlassAppearance(
-        m_theme.glassEnabled && !m_theme.hibernateMode,
-        m_theme.darkMode, 0, m_theme.taskbarTintColor(), Qt::transparent, false, tbAlpha);
+    if (chromeKey != m_lastChromeKey) {
+        m_lastChromeKey = chromeKey;
 
-    {
-        int logoPx = m_theme.scaled(22);
-        QString customLogo = resolveDefaultLogo();
-        if (!customLogo.isEmpty()) {
-            m_startBtn->setIcon(QIcon(customLogo));
-        } else {
-            m_startBtn->setIcon(QIcon(OSIcons::tosLogoPixmap(logoPx, true)));
+        bool useGlass = m_theme.glassEnabled && !m_theme.hibernateMode;
+        QString popupBg = m_theme.darkMode ? "rgba(20,21,27,242)" : "rgba(255,255,255,248)";
+
+        if (m_shotToast) {
+            m_shotToast->setStyleSheet(QString("QFrame#ShotToast { background: %1; border: 1px solid %2; border-radius: 10px; }")
+                .arg(popupBg, m_theme.borderHex()));
+            m_shotTitle->setStyleSheet(QString("color: %1; font-size: 12px; font-weight: 700; background: transparent;").arg(m_theme.textPrimary()));
+            m_shotSub->setStyleSheet(QString("color: %1; font-size: 10px; background: transparent;").arg(m_theme.textSecondary()));
+            m_shotOpenBtn->setStyleSheet(OSStyle::btn(m_theme, true, 5, 10, 11));
         }
+        if (m_sharePrompt) {
+            m_sharePrompt->setStyleSheet(QString("QFrame#SharePrompt { background: %1; border: 1px solid %2; border-radius: 12px; }")
+                .arg(popupBg, m_theme.borderHex()));
+            m_sharePromptTitle->setStyleSheet(QString("color: %1; font-size: 13px; font-weight: 700; background: transparent;").arg(m_theme.textPrimary()));
+            if (m_sharePromptHint) {
+                m_sharePromptHint->setStyleSheet(QString("color: %1; font-size: 10px; background: transparent;").arg(m_theme.textSecondary()));
+            }
+            m_sharePromptDeny->setStyleSheet(OSStyle::btn(m_theme, false, 6, 14, 11));
+            m_sharePromptAllow->setStyleSheet(OSStyle::btn(m_theme, true, 6, 14, 11));
+        }
+        if (m_shareNotif) {
+            m_shareNotif->setStyleSheet(QString("QFrame#ShareNotif { background: %1; border: 1px solid rgba(16,185,129,165); border-radius: 10px; }")
+                .arg(popupBg));
+            m_shareNotifTitle->setStyleSheet(QString("color: %1; font-size: 10px; font-weight: 700; background: transparent;").arg(m_theme.textPrimary()));
+            m_shareNotifHide->setStyleSheet(OSStyle::flatBtn(m_theme, 2, 7, 10));
+            m_shareNotifStop->setStyleSheet(
+                "QPushButton { background: #dc2626; color: #ffffff; border: none; border-radius: 4px; padding: 2px 8px; font-size: 10px; font-weight: 700; }"
+                "QPushButton:hover { background: #b91c1c; }");
+        }
+        if (m_shareBar) {
+            m_shareBar->setStyleSheet(QString("QFrame#ShareBar { background: %1; border: 1px solid rgba(16,185,129,185); border-radius: 11px; }")
+                .arg(popupBg));
+            m_shareBarLbl->setStyleSheet(QString("color: %1; font-size: 11px; font-weight: 700; background: transparent;").arg(m_theme.textPrimary()));
+            QString subCss = OSStyle::flatBtn(m_theme, 4, 9, 10);
+            m_shareBarPrevBtn->setStyleSheet(subCss);
+            m_shareBarHideBtn->setStyleSheet(subCss);
+            m_shareBarStopBtn->setStyleSheet(
+                "QPushButton { background: #dc2626; color: #ffffff; border: none; border-radius: 6px; padding: 4px 10px; font-size: 10px; font-weight: 700; }"
+                "QPushButton:hover { background: #b91c1c; }");
+        }
+
+        m_perfHud->setStyleSheet(QString(
+            "background: %1; color: %2; border: 1px solid %3; border-radius: 7px; "
+            "padding: 4px 10px; font-family: monospace; font-size: 11px; font-weight: 600;")
+            .arg(m_theme.darkMode ? "rgba(14,14,18,220)" : "rgba(255,255,255,230)",
+                 m_theme.textPrimary(), m_theme.borderHex()));
+
+        positionTaskbar();
+        m_taskbar->setStyleSheet("");
+        if (useGlass) {
+            m_taskbar->setGlassAppearance(
+                true, m_theme.darkMode, 0,
+                m_theme.darkMode ? QColor("#16171c") : QColor("#f4f4f6"),
+                Qt::transparent, false, m_theme.taskbarTintColor().alpha());
+        } else if (m_theme.darkMode) {
+            m_taskbar->setSolidBar(QColor("#16171c"), QColor("#2a2c36"));
+        } else {
+            m_taskbar->setSolidBar(QColor("#f4f4f6"), QColor("#d4d4dc"));
+        }
+
+        int logoPx = m_theme.scaled(22);
+        QString logo = resolveDefaultLogo();
+        m_startBtn->setIcon(!logo.isEmpty() ? QIcon(logo) : QIcon(OSIcons::tosLogoPixmap(logoPx, true)));
         m_startBtn->setIconSize(QSize(logoPx, logoPx));
         m_startBtn->setText(" T OS");
+        m_startBtn->setStyleSheet(QString(
+            "QPushButton { background: %1; color: %2; font-weight: 700; border: none; "
+            "border-radius: 8px; padding: %3px %4px %3px %5px; font-size: %6px; letter-spacing: 0.4px; }"
+            "QPushButton:hover { background: %7; }")
+            .arg(m_theme.effectiveAccent(), m_theme.accentButtonText())
+            .arg(m_theme.scaled(4)).arg(m_theme.scaled(12)).arg(m_theme.scaled(8)).arg(m_theme.scaledFont(12))
+            .arg(m_theme.accentHoverHex()));
+
+        m_hibBadge->setVisible(m_theme.hibernateMode);
+        m_hibBadge->setStyleSheet(QString(
+            "background: rgba(16,185,129,40); color: %1; border: none; "
+            "border-radius: 7px; padding: 3px 8px; font-size: %2px; font-weight: 700;")
+            .arg(m_theme.darkMode ? "#10b981" : "#047857").arg(m_theme.scaledFont(10)));
+
+        m_trayBtn->setStyleSheet(QString(
+            "QPushButton { background: transparent; color: %1; border: none; "
+            "border-radius: 7px; padding: %2px %3px; font-size: %4px; font-weight: 500; }"
+            "QPushButton:hover { background: %5; }")
+            .arg(m_theme.textPrimary())
+            .arg(m_theme.scaled(5)).arg(m_theme.scaled(10)).arg(m_theme.scaledFont(11))
+            .arg(m_theme.hoverOverlay()));
+
+        m_clockLabel->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 500; background: transparent;")
+            .arg(m_theme.textPrimary()).arg(m_theme.scaledFont(11)));
+
+        m_controlPopup->setFixedSize(m_theme.scaled(310), m_theme.scaled(152));
+        if (m_wifiBtn) m_wifiBtn->setStyleSheet(OSStyle::btn(m_theme, false, 3, 9, m_theme.scaledFont(10)));
+        m_controlPopup->setGlassAppearance(
+            useGlass, m_theme.darkMode, m_theme.cornerRadius,
+            QColor(m_theme.darkMode ? "#18181d" : "#ffffff"),
+            QColor(m_theme.darkMode ? "#2e2e38" : "#d4d4dc"));
+        m_controlPopup->setStyleSheet(QString(
+            "QLabel { color: %1; background: transparent; }"
+            "QSlider::groove:horizontal { height: 6px; background: %2; border-radius: 3px; }"
+            "QSlider::sub-page:horizontal { background: %3; border-radius: 3px; }"
+            "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -4px 0; "
+            "border-radius: 7px; background: %3; border: 2px solid %4; }")
+            .arg(m_theme.textPrimary(),
+                 m_theme.darkMode ? "#3f3f46" : "#d4d4d8",
+                 m_theme.effectiveAccent(),
+                 m_theme.darkMode ? "#18181d" : "#ffffff"));
+
+        int rad = qBound(0, m_theme.cornerRadius, 20);
+        int innerRad = qMax(0, rad - 1);
+        updateStartMenuGeometry();
+        m_startMenu->setGlassAppearance(
+            useGlass, m_theme.darkMode, rad,
+            QColor(m_theme.darkMode ? "#16181e" : "#ffffff"),
+            QColor(m_theme.darkMode ? "#2c303a" : "#d4d4dc"));
+
+        m_smCatPane->setFixedWidth(m_theme.scaled(188));
+        m_smVertDiv->setStyleSheet(QString("background: %1;").arg(m_theme.borderHex()));
+
+        QString barTopBg = useGlass
+            ? (m_theme.darkMode ? "rgba(18,20,26,145)" : "rgba(244,244,246,165)")
+            : (m_theme.darkMode ? "#1e2028" : "#f4f4f6");
+        QString barBotBg = useGlass
+            ? (m_theme.darkMode ? "rgba(18,20,26,160)" : "rgba(244,244,246,175)")
+            : (m_theme.darkMode ? "#1b1d24" : "#f0f0f4");
+
+        m_smTopBar->setStyleSheet(QString(
+            "background: %1; border-bottom: 1px solid %2; "
+            "border-top-left-radius: %3px; border-top-right-radius: %3px;")
+            .arg(barTopBg, m_theme.borderHex()).arg(innerRad));
+        m_smFooter->setStyleSheet(QString(
+            "background: %1; border-top: 1px solid %2; "
+            "border-bottom-left-radius: %3px; border-bottom-right-radius: %3px;")
+            .arg(barBotBg, m_theme.borderHex()).arg(innerRad));
+
+        if (m_smUserBtn) {
+            m_smUserBtn->setStyleSheet(QString(
+                "QFrame#MenuUserPill { background: transparent; border: 1px solid transparent; border-radius: 9px; }"
+                "QFrame#MenuUserPill:hover { background: %1; border-color: %2; }")
+                .arg(m_theme.hoverOverlay(), m_theme.borderHex()));
+        }
+        m_smUserLbl->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 600; background: transparent;")
+            .arg(m_theme.textPrimary()).arg(m_theme.scaledFont(12)));
+        if (m_smUserCaret) {
+            m_smUserCaret->setStyleSheet(QString("color: %1; font-size: 10px; background: transparent;").arg(m_theme.textSecondary()));
+        }
+        refreshAccountBadge();
+
+        m_startSearch->setStyleSheet(QString(
+            "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 7px; "
+            "padding: 5px 10px; font-size: %4px; }"
+            "QLineEdit:focus { border: 1px solid %5; }")
+            .arg(m_theme.darkMode ? "#121318" : "#ffffff", m_theme.textPrimary(), m_theme.borderHex())
+            .arg(m_theme.scaledFont(12)).arg(m_theme.effectiveAccent()));
+
+        QString qBtnCss = QString(
+            "QPushButton { background: transparent; color: %1; border: 1px solid transparent; "
+            "border-radius: 6px; font-size: 10px; font-weight: 700; }"
+            "QPushButton:hover { background: %2; border-color: %3; color: %4; }")
+            .arg(m_theme.textSecondary(), m_theme.hoverOverlay(), m_theme.borderHex(), m_theme.textPrimary());
+        m_smSettingsQuick->setStyleSheet(qBtnCss);
+        m_smSnipQuick->setStyleSheet(qBtnCss);
+        m_smShotQuick->setStyleSheet(qBtnCss);
+
+        m_startScroll->setStyleSheet(OSStyle::scroll(m_theme));
+
+        QString footCss = OSStyle::flatBtn(m_theme, 6, 10, m_theme.scaledFont(11));
+        m_smHibernateBtn->setText(isStandaloneOS() ? "Sleep" : (m_theme.hibernateMode ? "Wake" : "Sleep"));
+        m_smHibernateBtn->setStyleSheet(footCss);
+        m_smRestartBtn->setStyleSheet(footCss);
+        m_quitBtn->setStyleSheet(QString(
+            "QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; "
+            "padding: 6px 10px; font-size: %2px; font-weight: 600; }"
+            "QPushButton:hover { background: rgba(220,38,38,38); color: %3; }")
+            .arg(m_theme.darkMode ? "#f87171" : "#dc2626").arg(m_theme.scaledFont(11))
+            .arg(m_theme.darkMode ? "#fca5a5" : "#991b1b"));
+
+        updateLauncherFooterTabs();
+        if (m_startMenuOpen) {
+            rebuildKickoffCategories();
+            rebuildKickoffGrid(m_startSearch ? m_startSearch->text() : "");
+        }
+        updateRecordButtonStyle();
+        m_lastBatteryKey.clear();
     }
-    m_startBtn->setStyleSheet(QString(
-        "QPushButton { background: %1; color: %2; font-weight: 700; border: none; "
-        "border-radius: 8px; padding: %3px %4px %3px %5px; font-size: %6px; letter-spacing: 0.4px; }"
-        "QPushButton:hover { background: %7; }")
-        .arg(m_theme.effectiveAccent(), m_theme.accentButtonText())
-        .arg(m_theme.scaled(4)).arg(m_theme.scaled(12)).arg(m_theme.scaled(8)).arg(m_theme.scaledFont(12))
-        .arg(m_theme.accentHoverHex()));
 
-    m_hibBadge->setVisible(m_theme.hibernateMode);
-    m_hibBadge->setStyleSheet(QString(
-        "background: rgba(16,185,129,40); color: #10b981; border: none; "
-        "border-radius: 7px; padding: 3px 8px; font-size: %1px; font-weight: 700;")
-        .arg(m_theme.scaledFont(10)));
-
-    m_trayBtn->setStyleSheet(QString(
-        "QPushButton { background: transparent; color: %1; border: none; "
-        "border-radius: 7px; padding: %2px %3px; font-size: %4px; font-weight: 500; }"
-        "QPushButton:hover { background: %5; }")
-        .arg(m_theme.textPrimary())
-        .arg(m_theme.scaled(5)).arg(m_theme.scaled(10)).arg(m_theme.scaledFont(11))
-        .arg(m_theme.hoverOverlay()));
-
-    m_clockLabel->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 500; background: transparent;")
-        .arg(m_theme.textPrimary()).arg(m_theme.scaledFont(11)));
+    updatePerfHud();
     updateClock();
     updateBattery();
-
-    m_controlPopup->setFixedSize(m_theme.scaled(310), m_theme.scaled(152));
-    if (m_wifiBtn) {
-        m_wifiBtn->setStyleSheet(QString(
-            "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; "
-            "padding: 3px 9px; font-size: %4px; font-weight: 600; }"
-            "QPushButton:hover { border-color: %5; }")
-            .arg(m_theme.surfaceElevated(), m_theme.textPrimary(), m_theme.borderHex())
-            .arg(m_theme.scaledFont(10))
-            .arg(m_theme.effectiveAccent()));
-    }
-    m_controlPopup->setGlassAppearance(
-        m_theme.glassEnabled && !m_theme.hibernateMode, m_theme.darkMode, m_theme.cornerRadius,
-        QColor(m_theme.darkMode ? "#18181b" : "#ffffff"),
-        QColor(m_theme.darkMode ? "#2e2e34" : "#e4e4e7"));
-    m_controlPopup->setStyleSheet(QString(
-        "QLabel { color: %1; background: transparent; }"
-        "QSlider::groove:horizontal { height: 6px; background: %2; border-radius: 3px; }"
-        "QSlider::sub-page:horizontal { background: %3; border-radius: 3px; }"
-        "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -4px 0; "
-        "border-radius: 7px; background: %3; border: 2px solid %4; }")
-        .arg(m_theme.textPrimary(),
-             m_theme.darkMode ? "#3f3f46" : "#d4d4d8",
-             m_theme.effectiveAccent(),
-             m_theme.darkMode ? "#18181b" : "#ffffff"));
-
-    int clampedRad = qBound(0, m_theme.cornerRadius, 20);
-    int innerRad = qMax(0, clampedRad - 1);
-    updateStartMenuGeometry();
-    m_startMenu->setGlassAppearance(
-        m_theme.glassEnabled && !m_theme.hibernateMode, m_theme.darkMode, clampedRad,
-        QColor(m_theme.darkMode ? "#16181e" : "#ffffff"),
-        QColor(m_theme.darkMode ? "#2c303a" : "#d4d4d8"));
-
-    m_smCatPane->setFixedWidth(m_theme.scaled(188));
-    m_smVertDiv->setStyleSheet(QString("background: %1;").arg(m_theme.borderHex()));
-    m_smTopBar->setStyleSheet(QString(
-        "background: %1; border-bottom: 1px solid %2; "
-        "border-top-left-radius: %3px; border-top-right-radius: %3px;")
-        .arg(m_theme.darkMode ? "rgba(18,20,26,140)" : "rgba(244,244,246,160)", m_theme.borderHex()).arg(innerRad));
-    m_smFooter->setStyleSheet(QString(
-        "background: %1; border-top: 1px solid %2; "
-        "border-bottom-left-radius: %3px; border-bottom-right-radius: %3px;")
-        .arg(m_theme.darkMode ? "rgba(18,20,26,155)" : "rgba(244,244,246,170)", m_theme.borderHex()).arg(innerRad));
-
-    if (m_smUserBtn) {
-        m_smUserBtn->setStyleSheet(QString(
-            "QFrame#MenuUserPill { background: transparent; border: 1px solid transparent; border-radius: 9px; }"
-            "QFrame#MenuUserPill:hover { background: %1; border-color: %2; }")
-            .arg(m_theme.hoverOverlay(), m_theme.borderHex()));
-    }
-    m_smUserLbl->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 600; background: transparent;")
-        .arg(m_theme.textPrimary()).arg(m_theme.scaledFont(12)));
-    if (m_smUserCaret) {
-        m_smUserCaret->setStyleSheet(QString("color: %1; font-size: 11px; background: transparent;").arg(m_theme.textSecondary()));
-    }
-    refreshAccountBadge();
-
-    m_startSearch->setStyleSheet(QString(
-        "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 7px; "
-        "padding: 5px 11px; font-size: %4px; }"
-        "QLineEdit:focus { border: 1px solid %5; }")
-        .arg(m_theme.darkMode ? "rgba(12,13,17,210)" : "#ffffff",
-             m_theme.textPrimary(), m_theme.borderHex())
-        .arg(m_theme.scaledFont(12))
-        .arg(m_theme.effectiveAccent()));
-
-    QString iconBtnStyle = QString(
-        "QPushButton { background: transparent; color: %1; border: 1px solid transparent; "
-        "border-radius: 6px; font-size: 10px; font-weight: 700; }"
-        "QPushButton:hover { background: %2; border-color: %3; color: %4; }")
-        .arg(m_theme.textSecondary(), m_theme.hoverOverlay(), m_theme.borderHex(), m_theme.textPrimary());
-    m_smSettingsQuick->setStyleSheet(iconBtnStyle);
-    m_smSnipQuick->setStyleSheet(iconBtnStyle);
-    m_smShotQuick->setStyleSheet(iconBtnStyle);
-
-    m_startScroll->setStyleSheet(QString(
-        "QScrollArea { background: transparent; border: none; }"
-        "QScrollBar:vertical { width: 5px; background: transparent; }"
-        "QScrollBar::handle:vertical { background: %1; border-radius: 2px; min-height: 24px; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }")
-        .arg(m_theme.borderHex()));
-
-    QString footActionStyle = QString(
-        "QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; "
-        "padding: 6px 10px; font-size: %2px; font-weight: 500; }"
-        "QPushButton:hover { background: %3; color: %4; }")
-        .arg(m_theme.textSecondary()).arg(m_theme.scaledFont(11))
-        .arg(m_theme.hoverOverlay(), m_theme.textPrimary());
-    m_smHibernateBtn->setText(isStandaloneOS() ? "Sleep" : (m_theme.hibernateMode ? "Wake" : "Sleep"));
-    m_smHibernateBtn->setStyleSheet(footActionStyle);
-    m_smRestartBtn->setStyleSheet(footActionStyle);
-    m_quitBtn->setStyleSheet(QString(
-        "QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; "
-        "padding: 6px 10px; font-size: %2px; font-weight: 600; }"
-        "QPushButton:hover { background: rgba(239,68,68,38); color: #fca5a5; }")
-        .arg(m_theme.darkMode ? "#fca5a5" : "#dc2626").arg(m_theme.scaledFont(11)));
-
-    updateLauncherFooterTabs();
-    if (m_startMenuOpen) {
-        rebuildKickoffCategories();
-        rebuildKickoffGrid(m_startSearch ? m_startSearch->text() : "");
-    }
 
     for (OSWindow* win : m_windows) {
         win->applyTheme(m_theme);
@@ -1836,6 +1885,14 @@ void DesktopShell::applyThemeAll(bool save) {
     if (save) scheduleSaveConfig();
 }
 
+bool DesktopShell::hasAppSpec(const QString& id) const {
+    if (id.isEmpty()) return false;
+    for (const auto& a : allStartMenuApps()) {
+        if (a.id == id) return true;
+    }
+    return false;
+}
+
 AppSpec DesktopShell::findAppSpec(const QString& id) const {
     for (const auto& a : allStartMenuApps()) {
         if (a.id == id) return a;
@@ -1845,83 +1902,55 @@ AppSpec DesktopShell::findAppSpec(const QString& id) const {
 
 OSWindow* DesktopShell::spawnScriptWindow(const QString& title, int w, int h, QVBoxLayout*& outLayout,
                                           const QString& badge, const QString& badgeCol) {
-    AppSpec spec{"script", title, badge, qMax(220, w), qMax(140, h), "T OS Apps", badgeCol};
+    AppSpec spec{"script", sanitizeSingleLine(title, 64), badge, qMax(220, w), qMax(140, h), "T OS Apps", badgeCol};
     auto* win = new OSWindow(spec, m_theme, m_desktop);
     win->setCustomIconPath(resolveAppIconPath(spec.id));
     win->sharedBackdropProvider = [this]() -> const QPixmap* { return &m_blurredBackdrop; };
     win->workAreaProvider = [this]() { return desktopWorkArea(); };
-
-    QRect work = desktopWorkArea();
-    int maxW = qMax(300, work.width() - 32);
-    int maxH = qMax(200, work.height() - 32);
-    if (win->width() > maxW || win->height() > maxH) {
-        win->resize(qMin(win->width(), maxW), qMin(win->height(), maxH));
-    }
-
-    int off = (m_cascade++ % 6) * 24;
-    int x = qBound(16, 160 + off, qMax(16, work.width() - win->width() - 16));
-    int y = qBound(16, 50 + off, qMax(16, work.height() - win->height() - 16));
-    win->move(x, y);
+    placeWindow(win, 160, 50, 300, 200);
 
     outLayout = new QVBoxLayout(win->contentWidget());
     outLayout->setContentsMargins(14, 14, 14, 14);
     outLayout->setSpacing(10);
 
-    auto* tbBtn = new QPushButton(spec.name);
-    tbBtn->setCursor(Qt::PointingHandCursor);
-    connect(tbBtn, &QPushButton::clicked, this, [this, win]() {
-        closeStartMenu();
-        if (win->isMinimized) win->restore();
-        else if (win == m_activeWin) win->minimize();
-        else win->focusWindow();
-    });
-    m_taskbarAppsLayout->insertWidget(m_windows.size(), tbBtn);
-    m_taskbarBtns.insert(win, tbBtn);
-
-    win->onGeometryChanged = [this](OSWindow*) { scheduleEmbeddedX11Masks(false); };
-    win->onVisibilityChanged = [this](OSWindow*, bool) { updateEmbeddedX11Masks(); };
-    win->onFocus = [this](OSWindow* w) {
-        m_activeWin = w;
-        for (OSWindow* item : m_windows) item->setActiveStyle(item == w);
-        if (m_taskbar) m_taskbar->raise();
-        refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
-        reclaimX11Focus(this);
-    };
-    win->onMinimize = [this](OSWindow* w) {
-        if (m_activeWin == w) m_activeWin = nullptr;
-        refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
-    };
-    win->onClose = [this](OSWindow* w) {
-        m_windows.removeOne(w);
-        if (auto* btn = m_taskbarBtns.take(w)) {
-            m_taskbarAppsLayout->removeWidget(btn);
-            btn->deleteLater();
-        }
-        if (m_activeWin == w) {
-            m_activeWin = nullptr;
-            for (int i = m_windows.size() - 1; i >= 0; --i) {
-                if (!m_windows[i]->isMinimized) { m_activeWin = m_windows[i]; break; }
-            }
-        }
-        w->hide();
-        w->deleteLater();
-        if (m_activeWin) {
-            m_activeWin->setActiveStyle(true);
-            if (auto* emb = m_x11Embeds.value(m_activeWin, nullptr)) {
-                if (emb->isEmbedded()) emb->focusNativeWindow();
-            }
-        }
-        refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
-    };
-
-    m_windows.push_back(win);
-    win->focusWindow();
-    win->animateOpen();
-    if (m_taskbar) m_taskbar->raise();
+    wireWindow(win);
     return win;
+}
+
+void DesktopShell::showTextWindow(const QString& title, const QString& text,
+                                  const QString& badge, const QString& badgeCol) {
+    QVBoxLayout* lay = nullptr;
+    OSWindow* win = spawnScriptWindow(title, 540, 360, lay, badge, badgeCol);
+    if (!lay) return;
+
+    auto* te = new QPlainTextEdit(win->contentWidget());
+    te->setReadOnly(true);
+    te->setPlainText(text);
+    lay->addWidget(te, 1);
+
+    auto* row = new QHBoxLayout();
+    auto* btnCopy = new QPushButton("Copy", win->contentWidget());
+    auto* btnClose = new QPushButton("Close", win->contentWidget());
+    btnCopy->setCursor(Qt::PointingHandCursor);
+    btnClose->setCursor(Qt::PointingHandCursor);
+    connect(btnCopy, &QPushButton::clicked, win, [te]() { QApplication::clipboard()->setText(te->toPlainText()); });
+    connect(btnClose, &QPushButton::clicked, win, [win]() { win->closeWindow(); });
+    row->addWidget(btnCopy);
+    row->addStretch();
+    row->addWidget(btnClose);
+    lay->addLayout(row);
+
+    auto applySt = [te, btnCopy, btnClose](const OSTheme& t) {
+        te->setStyleSheet(QString(
+            "QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; "
+            "font-family: 'DejaVu Sans Mono', monospace; font-size: 11px; padding: 8px; }")
+            .arg(t.surfaceElevated(), t.textPrimary(), t.borderHex()));
+        QString bCss = OSStyle::btn(t, false, 5, 12, 11);
+        btnCopy->setStyleSheet(bCss);
+        btnClose->setStyleSheet(bCss);
+    };
+    applySt(m_theme);
+    win->onThemeChanged = applySt;
 }
 
 void DesktopShell::runScriptFile(const QString& filePath, const QString& badge, const QString& badgeCol) {
@@ -1939,22 +1968,22 @@ void DesktopShell::runScriptFile(const QString& filePath, const QString& badge, 
         if (*openedWin) (*openedWin)->closeWindow();
     };
     hooks.onLaunchApp = [this](const QString& appId) {
-        launchApp(findAppSpec(appId));
+        if (hasAppSpec(appId)) launchApp(findAppSpec(appId));
     };
-    hooks.onSetVolume = [](int v) { tos_set_volume(v); };
-    hooks.onSetBrightness = [](int v) { tos_set_brightness(v); };
+    hooks.onSetVolume = [](int v) { tos_set_volume(qBound(0, v, 100)); };
+    hooks.onSetBrightness = [](int v) { tos_set_brightness(qBound(20, v, 100)); };
 
     auto vm = std::make_shared<TLang>(hooks, OSPath::sandboxRoot());
     vm->runFile(filePath);
 
     if (!*openedWin && !outputLog->isEmpty()) {
-        QMessageBox::information(this, QFileInfo(filePath).fileName(), outputLog->join("\n"));
+        showTextWindow(QFileInfo(filePath).fileName(), outputLog->join("\n"), badge, badgeCol);
     }
 }
 
 void DesktopShell::launchTApp(const TAppManifest& m) {
-    QString entryPath = QDir(m.installDir).filePath(m.entry);
-    runScriptFile(entryPath, m.iconCode.isEmpty() ? m.name.left(3).toUpper() : m.iconCode,
+    QString entry = QDir(m.installDir).filePath(m.entry);
+    runScriptFile(entry, m.iconCode.isEmpty() ? m.name.left(3).toUpper() : m.iconCode,
                   m.iconColor.isEmpty() ? "#10b981" : m.iconColor);
 }
 
@@ -1967,23 +1996,23 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
         }
     }
     if (spec.id.startsWith("linux:")) {
-        QString lid = spec.id.mid(6);
+        QString id = spec.id.mid(6);
         for (const auto& m : m_linuxApps) {
-            if (m.id == lid) { launchLinuxApp(m, initialFile); return; }
+            if (m.id == id) { launchLinuxApp(m, initialFile); return; }
         }
         return;
     }
     if (spec.id.startsWith("termux:")) {
-        QString tid = spec.id.mid(7);
+        QString id = spec.id.mid(7);
         for (const auto& m : m_termuxApps) {
-            if (m.id == tid) { launchTermuxApp(m, initialFile); return; }
+            if (m.id == id) { launchTermuxApp(m, initialFile); return; }
         }
         return;
     }
     if (spec.id.startsWith("tapp:")) {
-        QString tid = spec.id.mid(5);
+        QString id = spec.id.mid(5);
         for (const auto& m : m_tapps) {
-            if (m.id == tid) { launchTApp(m); return; }
+            if (m.id == id) { launchTApp(m); return; }
         }
         return;
     }
@@ -1992,52 +2021,39 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
     win->setCustomIconPath(resolveAppIconPath(spec.id));
     win->sharedBackdropProvider = [this]() -> const QPixmap* { return &m_blurredBackdrop; };
     win->workAreaProvider = [this]() { return desktopWorkArea(); };
+    placeWindow(win, 140, 30, 360, 260);
 
-    QRect work = desktopWorkArea();
-    int maxW = qMax(360, work.width() - 32);
-    int maxH = qMax(260, work.height() - 32);
-    if (win->width() > maxW || win->height() > maxH) {
-        win->resize(qMin(win->width(), maxW), qMin(win->height(), maxH));
-    }
-
-    int off = (m_cascade++ % 6) * 24;
-    int x = qBound(16, 140 + off, qMax(16, work.width() - win->width() - 16));
-    int y = qBound(16, 30 + off, qMax(16, work.height() - win->height() - 16));
-    win->move(x, y);
-
-    auto* contentLay = new QVBoxLayout(win->contentWidget());
-    contentLay->setContentsMargins(0, 0, 0, 0);
+    auto* lay = new QVBoxLayout(win->contentWidget());
+    lay->setContentsMargins(0, 0, 0, 0);
 
     if (spec.id == "file_manager") {
         auto* fm = new FileManagerWidget(win, m_theme, initialFile,
-            [this](const QString& kind) { return resolveAppIconPath(kind); });
-        fm->onOpenMediaFile = [this](const QString& filePath) { launchApp(findAppSpec("media_viewer"), filePath); };
-        fm->onOpenCodeFile = [this](const QString& filePath) { launchApp(findAppSpec("code_editor"), filePath); };
-        fm->onRunScriptFile = [this](const QString& filePath) { runScriptFile(filePath); };
+            [this](const QString& k) { return resolveAppIconPath(k); });
+        fm->onOpenMediaFile = [this](const QString& p) { launchApp(findAppSpec("media_viewer"), p); };
+        fm->onOpenCodeFile = [this](const QString& p) { launchApp(findAppSpec("code_editor"), p); };
+        fm->onRunScriptFile = [this](const QString& p) { runScriptFile(p); };
         fm->getOpenWithApps = [this]() { return allStartMenuApps(); };
-        fm->onOpenWithApp = [this](const QString& appId, const QString& filePath) {
-            launchApp(findAppSpec(appId), filePath);
-        };
-        fm->onOpenWithCustomCommand = [this](const QString& filePath) {
-            openFileWithCustomCommand(filePath);
-        };
-        contentLay->addWidget(fm);
+        fm->onOpenWithApp = [this](const QString& appId, const QString& p) { launchApp(findAppSpec(appId), p); };
+        fm->onOpenWithCustomCommand = [this](const QString& p) { openFileWithCustomCommand(p); };
+        lay->addWidget(fm);
         win->onThemeChanged = [fm](const OSTheme& t) { fm->applyTheme(t); };
     } else if (spec.id == "terminal") {
         auto* term = new TerminalWidget(win, m_theme);
         term->onOpenScriptWindow = [this](const QString& title, int w, int h) -> QVBoxLayout* {
-            QVBoxLayout* lay = nullptr;
-            spawnScriptWindow(title, w, h, lay);
-            return lay;
+            QVBoxLayout* sl = nullptr;
+            spawnScriptWindow(title, w, h, sl);
+            return sl;
         };
-        term->onLaunchApp = [this](const QString& appId) { launchApp(findAppSpec(appId)); };
-        contentLay->addWidget(term);
+        term->onLaunchApp = [this](const QString& id) {
+            if (hasAppSpec(id)) launchApp(findAppSpec(id));
+        };
+        lay->addWidget(term);
         win->onThemeChanged = [term](const OSTheme& t) { term->applyTheme(t); };
     } else if (spec.id == "browser") {
         auto* br = new BrowserWidget(win, m_theme);
         QPointer<BrowserWidget> safeBr(br);
-        br->onRequestScreenShare = [this](const QString& host, std::function<void(bool)> onDecision) {
-            showShareRequestBanner(host, std::move(onDecision));
+        br->onRequestScreenShare = [this](const QString& host, std::function<void(bool)> onDec) {
+            showShareRequestBanner(host, std::move(onDec));
         };
         br->onScreenShareChanged = [this, safeBr](bool active, const QString& host) {
             if (active) {
@@ -2053,11 +2069,11 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
                 m_shareNotifImg->setPixmap(frame.scaled(m_shareNotifImg->size(), Qt::KeepAspectRatio, Qt::FastTransformation));
             }
         };
-        contentLay->addWidget(br);
+        lay->addWidget(br);
         win->onThemeChanged = [br](const OSTheme& t) { br->applyTheme(t); };
     } else if (spec.id == "media_viewer") {
         auto* mv = new MediaViewerWidget(win, m_theme, initialFile);
-        contentLay->addWidget(mv);
+        lay->addWidget(mv);
         win->onThemeChanged = [mv](const OSTheme& t) { mv->applyTheme(t); };
     } else if (spec.id == "screen_recorder") {
         ScreenRecorderWidget::Hooks hooks{
@@ -2069,32 +2085,26 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
             [this](const RecorderSettings& s) { m_recSettings = s; },
             [this]() { startScreenRecording(); },
             [this]() { stopScreenRecording(true); },
-            [this](const QString& path) { openDesktopPath(path); }
+            [this](const QString& p) { openDesktopPath(p); }
         };
         auto* rec = new ScreenRecorderWidget(win, std::move(hooks));
-        contentLay->addWidget(rec);
+        lay->addWidget(rec);
         win->onThemeChanged = [rec](const OSTheme& t) { rec->applyTheme(t); };
     } else if (spec.id == "code_editor") {
         auto* ed = new CodeEditorWidget(win, m_theme, initialFile);
-        ed->onRunScriptFile = [this](const QString& filePath) {
-            runScriptFile(filePath);
-        };
-        ed->onOpenHtmlFile = [this](const QString& filePath) {
-            QString url = QUrl::fromLocalFile(filePath).toString();
+        ed->onRunScriptFile = [this](const QString& p) { runScriptFile(p); };
+        ed->onOpenHtmlFile = [this](const QString& p) {
+            QString url = QUrl::fromLocalFile(p).toString();
             launchApp(findAppSpec("browser"));
             for (int i = m_windows.size() - 1; i >= 0; --i) {
-                if (m_windows[i]->spec.id == "browser") {
-                    for (QObject* child : m_windows[i]->contentWidget()->children()) {
-                        if (auto* bw = dynamic_cast<BrowserWidget*>(child)) {
-                            bw->openUrl(url);
-                            break;
-                        }
-                    }
-                    break;
+                if (m_windows[i]->spec.id != "browser") continue;
+                for (QObject* ch : m_windows[i]->contentWidget()->children()) {
+                    if (auto* bw = dynamic_cast<BrowserWidget*>(ch)) { bw->openUrl(url); break; }
                 }
+                break;
             }
         };
-        contentLay->addWidget(ed);
+        lay->addWidget(ed);
         win->onThemeChanged = [ed](const OSTheme& t) { ed->applyTheme(t); };
     } else if (spec.id == "installer") {
         InstallerWidget::Hooks hooks{
@@ -2103,13 +2113,12 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
             [this]() { return m_tapps; },
             [this]() { return m_linuxApps; },
             [this]() { return pluginAppSpecs(); },
-            [this](const QString& appId) {
-                return appId.startsWith("linux:") ? m_pinnedLinuxApps.contains(appId) : m_pinnedTApps.contains(appId);
+            [this](const QString& id) {
+                return id.startsWith("linux:") ? m_pinnedLinuxApps.contains(id) : m_pinnedTApps.contains(id);
             },
-            [this](const QString& appId, bool pinned) {
-                auto& target = appId.startsWith("linux:") ? m_pinnedLinuxApps : m_pinnedTApps;
-                if (pinned) target.insert(appId);
-                else target.remove(appId);
+            [this](const QString& id, bool pin) {
+                auto& set = id.startsWith("linux:") ? m_pinnedLinuxApps : m_pinnedTApps;
+                if (pin) set.insert(id); else set.remove(id);
                 scheduleSaveConfig();
             },
             [this]() {
@@ -2120,23 +2129,23 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
                     rebuildKickoffGrid(m_startSearch ? m_startSearch->text() : "");
                 }
             },
-            [this](const QString& appId) { launchApp(findAppSpec(appId)); }
+            [this](const QString& id) { launchApp(findAppSpec(id)); }
         };
         auto* inst = new InstallerWidget(win, std::move(hooks), initialFile);
-        contentLay->addWidget(inst);
+        lay->addWidget(inst);
         win->onThemeChanged = [inst](const OSTheme& t) { inst->applyTheme(t); };
     } else if (spec.id == "cleaner") {
-        auto pixmapBytes = [](const QPixmap& pm) -> qint64 {
+        auto pmBytes = [](const QPixmap& pm) -> qint64 {
             return pm.isNull() ? 0 : qint64(pm.width()) * pm.height() * (pm.depth() / 8);
         };
         CleanerWidget::Hooks hooks{
-            [this, pixmapBytes]() -> qint64 {
+            [this, pmBytes]() -> qint64 {
                 if (m_memCacheCleared) return 0;
-                return pixmapBytes(m_blurredBackdrop) + (qint64(QPixmapCache::cacheLimit()) * 1024LL / 8);
+                return pmBytes(m_blurredBackdrop) + (qint64(QPixmapCache::cacheLimit()) * 1024LL / 8);
             },
-            [this, pixmapBytes]() -> qint64 {
+            [this, pmBytes]() -> qint64 {
                 if (m_memCacheCleared) return 0;
-                qint64 freed = pixmapBytes(m_blurredBackdrop) + (qint64(QPixmapCache::cacheLimit()) * 1024LL / 8);
+                qint64 freed = pmBytes(m_blurredBackdrop) + (qint64(QPixmapCache::cacheLimit()) * 1024LL / 8);
                 QPixmapCache::clear();
                 m_blurredBackdrop = QPixmap();
                 if (m_theme.glassEnabled && !m_theme.hibernateMode) rebuildBlurredBackdrop();
@@ -2144,9 +2153,9 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
                 return freed;
             }
         };
-        auto* cleaner = new CleanerWidget(win, m_theme, std::move(hooks));
-        contentLay->addWidget(cleaner);
-        win->onThemeChanged = [cleaner](const OSTheme& t) { cleaner->applyTheme(t); };
+        auto* cl = new CleanerWidget(win, m_theme, std::move(hooks));
+        lay->addWidget(cl);
+        win->onThemeChanged = [cl](const OSTheme& t) { cl->applyTheme(t); };
     } else if (spec.id == "settings") {
         SettingsWidget::Hooks hooks{
             [this]() { return m_theme; },
@@ -2163,16 +2172,13 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
                 if (isStandaloneOS()) {
                     QString cmd = QString(
                         "OUT=$(xrandr --query 2>/dev/null | awk '/ connected primary/{print $1; found=1; exit} / connected/{if(!first) first=$1} END{if(!found && first) print first}'); "
-                        "[ -n \"$OUT\" ] && xrandr --output \"$OUT\" --mode %1x%2 2>/dev/null")
-                        .arg(w).arg(h);
+                        "[ -n \"$OUT\" ] && xrandr --output \"$OUT\" --mode %1x%2 2>/dev/null").arg(w).arg(h);
                     QProcess::startDetached(resolveShellBinary(), {"-c", cmd});
                     m_savedWinW = w;
                     m_savedWinH = h;
                     m_savedFullscreen = true;
                     QTimer::singleShot(300, this, [this]() {
-                        if (QScreen* sc = screen() ? screen() : QGuiApplication::primaryScreen()) {
-                            setGeometry(sc->geometry());
-                        }
+                        if (QScreen* sc = screen() ? screen() : QGuiApplication::primaryScreen()) setGeometry(sc->geometry());
                         raise();
                     });
                     scheduleSaveConfig();
@@ -2198,15 +2204,12 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
                     m_theme.backdropPreset = "image";
                     m_theme.wallpaperPath = defWp;
                 }
-                m_hiddenApps = {
-                    "code_editor", "cleaner", "installer",
-                    "media_viewer", "screen_recorder", "task_manager"
-                };
+                m_hiddenApps = {"code_editor", "cleaner", "installer", "media_viewer", "screen_recorder", "task_manager"};
                 m_iconGridPos.clear();
                 m_iconGridPos["file_manager"] = QPoint(0, 0);
-                m_iconGridPos["settings"]     = QPoint(0, 1);
-                m_iconGridPos["terminal"]     = QPoint(0, 2);
-                m_iconGridPos["browser"]      = QPoint(0, 3);
+                m_iconGridPos["settings"] = QPoint(0, 1);
+                m_iconGridPos["terminal"] = QPoint(0, 2);
+                m_iconGridPos["browser"] = QPoint(0, 3);
                 m_watchedDesktopDir.clear();
                 applyThemeAll(true);
             },
@@ -2217,110 +2220,36 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
                 m_accounts.save();
                 refreshAccountBadge();
             },
-            [this](const QString& username) { switchAccountTo(username); },
+            [this](const QString& user) { switchAccountTo(user); },
             [this]() { showLoginScreen(m_accounts.activeAccount().username); }
         };
         auto* set = new SettingsWidget(win, std::move(hooks));
         if (!initialFile.isEmpty()) set->openTabByName(initialFile);
-        contentLay->addWidget(set);
+        lay->addWidget(set);
         win->onThemeChanged = [set](const OSTheme& t) { set->applyTheme(t); };
     } else if (spec.id == "task_manager") {
         auto* tm = new TaskManagerWidget(win, m_theme);
         tm->getTrackedPids = [this]() {
             QSet<int> pids;
-            for (auto* embed : m_x11Embeds) {
-                if (embed && embed->attachedPid() > 1) pids.insert(static_cast<int>(embed->attachedPid()));
+            for (auto* emb : m_x11Embeds) {
+                if (emb && emb->attachedPid() > 1) pids.insert(static_cast<int>(emb->attachedPid()));
             }
             if (m_recProc && m_recProc->processId() > 1) pids.insert(static_cast<int>(m_recProc->processId()));
             return pids;
         };
-        contentLay->addWidget(tm);
+        lay->addWidget(tm);
         win->onThemeChanged = [tm](const OSTheme& t) { tm->applyTheme(t); };
     } else if (spec.id.startsWith("plugin:")) {
         QString pid = spec.id.mid(7);
         for (int i = 0; i < m_pluginCount; ++i) {
             if (QString::fromUtf8(m_plugins[i].meta.id) == pid && m_plugins[i].create_widget) {
-                auto* w = static_cast<QWidget*>(m_plugins[i].create_widget(win->contentWidget()));
-                if (w) contentLay->addWidget(w);
+                if (auto* w = static_cast<QWidget*>(m_plugins[i].create_widget(win->contentWidget()))) lay->addWidget(w);
                 break;
             }
         }
     }
 
-    auto* tbBtn = new QPushButton(spec.name);
-    tbBtn->setCursor(Qt::PointingHandCursor);
-    connect(tbBtn, &QPushButton::clicked, this, [this, win]() {
-        closeStartMenu();
-        if (win->isMinimized) win->restore();
-        else if (win == m_activeWin) win->minimize();
-        else win->focusWindow();
-    });
-    m_taskbarAppsLayout->insertWidget(m_windows.size(), tbBtn);
-    m_taskbarBtns.insert(win, tbBtn);
-
-    win->onGeometryChanged = [this](OSWindow*) { scheduleEmbeddedX11Masks(false); };
-    win->onVisibilityChanged = [this](OSWindow*, bool) { updateEmbeddedX11Masks(); };
-    win->onFocus = [this](OSWindow* w) {
-        m_activeWin = w;
-        for (OSWindow* item : m_windows) item->setActiveStyle(item == w);
-        if (m_taskbar) m_taskbar->raise();
-        refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
-        reclaimX11Focus(this);
-    };
-    win->onMinimize = [this](OSWindow* w) {
-        if (m_activeWin == w) m_activeWin = nullptr;
-        refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
-    };
-    win->onClose = [this](OSWindow* w) {
-        m_windows.removeOne(w);
-        if (auto* btn = m_taskbarBtns.take(w)) {
-            m_taskbarAppsLayout->removeWidget(btn);
-            btn->deleteLater();
-        }
-        if (m_activeWin == w) {
-            m_activeWin = nullptr;
-            for (int i = m_windows.size() - 1; i >= 0; --i) {
-                if (!m_windows[i]->isMinimized) { m_activeWin = m_windows[i]; break; }
-            }
-        }
-        const bool wasBrowser = (w->spec.id == "browser");
-        w->hide();
-        w->deleteLater();
-        if (m_activeWin) {
-            m_activeWin->setActiveStyle(true);
-            if (auto* emb = m_x11Embeds.value(m_activeWin, nullptr)) {
-                if (emb->isEmbedded()) emb->focusNativeWindow();
-            }
-        }
-        refreshTaskbarStyles();
-        positionTaskbar();
-        if (m_taskbar) m_taskbar->update();
-        if (m_desktop) m_desktop->update();
-        updateEmbeddedX11Masks();
-        if (wasBrowser) {
-            for (int delayMs : {35, 140}) {
-                QTimer::singleShot(delayMs, this, [this]() {
-                    refreshTaskbarStyles();
-                    positionTaskbar();
-                    if (m_taskbar) {
-                        m_taskbar->raise();
-                        m_taskbar->repaint();
-                    }
-                    if (m_desktop) m_desktop->update();
-                });
-            }
-        }
-    };
-
-    m_windows.push_back(win);
-    win->focusWindow();
-    win->animateOpen();
-    if (m_taskbar) {
-        m_taskbar->raise();
-        m_taskbar->update();
-    }
+    wireWindow(win);
 }
 
 void DesktopShell::refreshTaskbarStyles() {
@@ -2330,30 +2259,35 @@ void DesktopShell::refreshTaskbarStyles() {
 
         bool active = (w == m_activeWin) && !w->isMinimized;
         bool minimized = w->isMinimized;
+        QString ico = resolveAppIconPath(w->spec.id);
+        QString key = QString("%1|%2|%3|%4|%5|%6")
+            .arg(active ? 1 : 0).arg(minimized ? 1 : 0).arg(m_theme.darkMode ? 1 : 0)
+            .arg(m_theme.effectiveAccent(), ico).arg(m_theme.desktopScale, 0, 'f', 2);
+        if (m_taskbarStyleKey.value(w) == key) continue;
+        m_taskbarStyleKey.insert(w, key);
 
         QString bg = active
-            ? (m_theme.darkMode ? "rgba(255, 255, 255, 22)" : "rgba(24, 24, 27, 16)")
+            ? (m_theme.darkMode ? "rgba(255, 255, 255, 24)" : "rgba(24, 24, 27, 16)")
             : "transparent";
         QString fg = minimized ? m_theme.textSecondary() : m_theme.textPrimary();
-        QString bottomBorder = active ? m_theme.effectiveAccent() : "transparent";
+        QString bot = active ? m_theme.effectiveAccent() : "transparent";
 
-        int tbIco = m_theme.scaled(18);
-        QString resolvedIco = resolveAppIconPath(w->spec.id);
-        w->setCustomIconPath(resolvedIco);
-        if (!resolvedIco.isEmpty()) {
-            btn->setIcon(QIcon(resolvedIco));
+        int px = m_theme.scaled(18);
+        w->setCustomIconPath(ico);
+        if (!ico.isEmpty()) {
+            btn->setIcon(QIcon(ico));
         } else {
             auto badge = appBadgeStyle(w->spec.id);
             QString bTxt = w->spec.icon.isEmpty() ? badge.first : w->spec.icon;
             QString bCol = w->spec.badgeColor.isEmpty() ? badge.second : w->spec.badgeColor;
-            btn->setIcon(QIcon(OSIcons::pixmap(w->spec.id, tbIco, m_theme.darkMode, QColor(m_theme.effectiveAccent()), bTxt, bCol)));
+            btn->setIcon(QIcon(OSIcons::pixmap(w->spec.id, px, m_theme.darkMode, QColor(m_theme.effectiveAccent()), bTxt, bCol)));
         }
-        btn->setIconSize(QSize(tbIco, tbIco));
+        btn->setIconSize(QSize(px, px));
         btn->setStyleSheet(QString(
             "QPushButton { background: %1; color: %2; border: none; border-bottom: 2px solid %3; "
             "border-radius: 7px; padding: %4px %5px; font-size: %6px; font-weight: %7; }"
             "QPushButton:hover { background: %8; }")
-            .arg(bg, fg, bottomBorder)
+            .arg(bg, fg, bot)
             .arg(m_theme.scaled(5)).arg(m_theme.scaled(10)).arg(m_theme.scaledFont(11))
             .arg(active ? "600" : "normal").arg(m_theme.hoverOverlay()));
     }
@@ -2380,21 +2314,25 @@ void DesktopShell::updateClock() {
 void DesktopShell::updateBattery() {
     if (!m_batteryLabel) return;
     TosSysStats st{};
-    QString diskRoot = m_theme.sandboxMode ? OSPath::sandboxRoot() : QString("/");
-    tos_get_sys_stats(&st, diskRoot.toUtf8().constData());
+    QString root = m_theme.sandboxMode ? OSPath::sandboxRoot() : QString("/");
+    tos_get_sys_stats(&st, root.toUtf8().constData());
     if (st.battery_percent < 0) {
-        m_batteryLabel->hide();
+        if (m_batteryLabel->isVisible()) m_batteryLabel->hide();
         return;
     }
+
     QString text = st.battery_charging
         ? QString("CHG %1%").arg(st.battery_percent)
         : QString("BAT %1%").arg(st.battery_percent);
     QString col = st.battery_charging
-        ? "#10b981"
-        : (st.battery_percent <= 15 ? "#ef4444" : m_theme.textPrimary());
-    m_batteryLabel->setText(text);
-    m_batteryLabel->setStyleSheet(QString(
-        "color: %1; font-size: %2px; font-weight: 600; padding: 0 6px; background: transparent;")
-        .arg(col).arg(m_theme.scaledFont(11)));
-    m_batteryLabel->show();
+        ? (m_theme.darkMode ? "#10b981" : "#047857")
+        : (st.battery_percent <= 15 ? "#dc2626" : m_theme.textPrimary());
+    QString key = QString("%1|%2|%3").arg(text, col).arg(m_theme.scaledFont(11));
+    if (key != m_lastBatteryKey) {
+        m_lastBatteryKey = key;
+        m_batteryLabel->setText(text);
+        m_batteryLabel->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 600; padding: 0 6px; background: transparent;")
+            .arg(col).arg(m_theme.scaledFont(11)));
+    }
+    if (!m_batteryLabel->isVisible()) m_batteryLabel->show();
 }
