@@ -78,7 +78,7 @@ int main(int argc, char* argv[]) {
             "--js-flags=--max-old-space-size=1024";
         if (isTermux) flags += " --no-sandbox --disable-smooth-scrolling --num-raster-threads=4";
         else if (safeGfx) flags += " --disable-gpu --disable-gpu-compositing --num-raster-threads=4";
-        else flags += " --enable-gpu-rasterization --ignore-gpu-blocklist";
+        else flags += " --enable-gpu-rasterization";
         qputenv("QTWEBENGINE_CHROMIUM_FLAGS", flags);
     }
 

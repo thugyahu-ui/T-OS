@@ -149,12 +149,7 @@ public:
             "color: %1; font-size: %2px; font-weight: 700; padding: 2px 8px; background: transparent;")
             .arg(theme.textPrimary()).arg(theme.scaledFont(13)));
 
-        QString scrollStyle = QString(
-            "QScrollArea { background: transparent; border: none; }"
-            "QScrollBar:vertical { width: 5px; background: transparent; }"
-            "QScrollBar::handle:vertical { background: %1; border-radius: 2px; min-height: 28px; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }")
-            .arg(theme.borderHex());
+        QString scrollStyle = OSStyle::scroll(theme);
         for (auto* sc : m_scrollAreas) sc->setStyleSheet(scrollStyle);
 
         for (QFrame* grp : m_groups) {
@@ -194,22 +189,10 @@ public:
                 .arg(theme.textPrimary()).arg(theme.scaledFont(18)));
         }
 
-        QString priStyle = QString(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 6px; "
-            "padding: 6px 13px; font-weight: 600; font-size: %3px; }"
-            "QPushButton:hover { background: %4; }")
-            .arg(theme.effectiveAccent(), theme.accentButtonText())
-            .arg(theme.scaledFont(11))
-            .arg(theme.accentHoverHex());
+        QString priStyle = OSStyle::btn(theme, true, 6, 13, theme.scaledFont(11));
         for (QPushButton* b : m_primaryBtns) b->setStyleSheet(priStyle);
 
-        QString secStyle = QString(
-            "QPushButton { background: %1; color: %2; border: 1px solid %3; "
-            "border-radius: 6px; padding: 5px 11px; font-size: %4px; font-weight: 500; }"
-            "QPushButton:hover { background: %5; border-color: %6; }")
-            .arg(theme.surfaceElevated(), theme.textPrimary(), theme.borderHex())
-            .arg(theme.scaledFont(11))
-            .arg(theme.hoverOverlay(), theme.effectiveAccent());
+        QString secStyle = OSStyle::btn(theme, false, 5, 11, theme.scaledFont(11));
         for (QPushButton* b : m_secondaryBtns) b->setStyleSheet(secStyle);
 
         for (const auto& pair : m_accentBtns) {
@@ -226,25 +209,14 @@ public:
                 .arg(fg));
         }
 
-        QString sliderStyle = QString(
-            "QSlider::groove:horizontal { height: 5px; background: %1; border-radius: 2px; }"
-            "QSlider::sub-page:horizontal { background: %2; border-radius: 2px; }"
-            "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; "
-            "border-radius: 7px; background: %2; border: 2px solid %3; }")
-            .arg(theme.darkMode ? "#3a3a44" : "#d4d4d8",
-                 theme.effectiveAccent(),
-                 theme.darkMode ? "#16161a" : "#ffffff");
+        QString sliderStyle = OSStyle::slider(theme);
         for (QSlider* s : m_sliders) s->setStyleSheet(sliderStyle);
 
-        QString comboStyle = QString(
-            "QComboBox, QSpinBox, QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 5px 9px; font-size: %4px; }"
-            "QLineEdit:focus { border-color: %6; }"
-            "QComboBox QAbstractItemView { background: %5; color: %2; selection-background-color: %6; selection-color: %7; border: 1px solid %3; }")
-            .arg(theme.surfaceElevated(), theme.textPrimary(), theme.borderHex())
-            .arg(theme.scaledFont(11))
-            .arg(theme.darkMode ? "#18181b" : "#ffffff", theme.effectiveAccent(), theme.accentButtonText());
+        QString comboStyle = OSStyle::combo(theme, theme.scaledFont(11));
         for (QWidget* w : m_inputWidgets) w->setStyleSheet(comboStyle);
 
+        if (m_darkToggle) m_darkToggle->setChecked(theme.darkMode, false);
+        if (m_glassToggle) m_glassToggle->setChecked(theme.glassEnabled, false);
         for (ToggleSwitch* sw : m_switches) {
             sw->setStyleColors(theme.effectiveAccent(), theme.darkMode);
         }
@@ -310,7 +282,6 @@ private:
     QLabel* m_ramVal = nullptr;
     QLabel* m_ramSub = nullptr;
 
-    QLabel* m_wpLabel = nullptr;
     QLabel* m_fontLabel = nullptr;
     QLabel* m_iconSizeLabel = nullptr;
     QLabel* m_scaleValLabel = nullptr;
@@ -319,6 +290,8 @@ private:
     QLabel* m_radiusLbl = nullptr;
     QLabel* m_blurLbl = nullptr;
     QLabel* m_clockPreview = nullptr;
+    ToggleSwitch* m_darkToggle = nullptr;
+    ToggleSwitch* m_glassToggle = nullptr;
 
     QLabel* m_cursorPreviewBox = nullptr;
     QLabel* m_cursorSizeLbl = nullptr;
@@ -404,7 +377,7 @@ private:
 
         if (m_fpsVal && m_hooks.getPerfSnapshot) {
             PerfSnapshot s = m_hooks.getPerfSnapshot();
-            m_fpsVal->setText(QString("%1 FPS").arg(qRound(s.fps)));
+            m_fpsVal->setText(s.fps > 0.5 ? QString("%1 FPS").arg(qRound(s.fps)) : "--");
             m_fpsSub->setText(QString("%1 ms  ·  Target %2")
                 .arg(s.frameMs, 0, 'f', 1)
                 .arg(t.targetHz > 0 ? QString("%1 Hz").arg(t.targetHz) : "Max"));
@@ -632,7 +605,7 @@ private:
         lay->setContentsMargins(24, 20, 24, 20);
         lay->setSpacing(12);
 
-        addPageHeader(lay, "Performance & Telemetry", "Live frame pacing, display resolution, and system resource monitor.");
+        addPageHeader(lay, "Performance", "");
 
         auto* grid = new QGridLayout();
         grid->setSpacing(10);
@@ -644,7 +617,7 @@ private:
 
         auto* g1 = beginGroup(lay, "Motion & Rendering");
 
-        auto* hzRow = addGroupRow(g1, "Target Refresh Rate", "Pacing target for UI animations and compositor updates.", false);
+        auto* hzRow = addGroupRow(g1, "Refresh Rate", "", false);
         for (const auto& [lbl, hz] : QList<QPair<QString, int>>{{"60 Hz", 60}, {"90 Hz", 90}, {"120 Hz", 120}, {"Max", 0}}) {
             auto* b = new QPushButton(lbl, page);
             b->setCursor(Qt::PointingHandCursor);
@@ -657,7 +630,7 @@ private:
             hzRow->addWidget(b);
         }
 
-        auto* spRow = addGroupRow(g1, "Animation Speed", "Controls open, close, and launcher slide duration.");
+        auto* spRow = addGroupRow(g1, "Animation Speed", "");
         for (const auto& [lbl, spd] : QList<QPair<QString, double>>{{"Off", 0.0}, {"Fast", 0.65}, {"Smooth", 1.0}, {"Relaxed", 1.35}}) {
             auto* b = new QPushButton(lbl, page);
             b->setCursor(Qt::PointingHandCursor);
@@ -670,7 +643,7 @@ private:
             spRow->addWidget(b);
         }
 
-        auto* hudRow = addGroupRow(g1, "Desktop Performance HUD", "Show a compact FPS, resolution, and RAM pill in the top-right corner.");
+        auto* hudRow = addGroupRow(g1, "Performance HUD", "");
         auto* hudToggle = new ToggleSwitch(current.showPerfHud, page);
         m_switches.push_back(hudToggle);
         hudToggle->onToggled = [this](bool on) {
@@ -680,8 +653,9 @@ private:
         };
         hudRow->addWidget(hudToggle);
 
-        auto* glassRow = addGroupRow(g1, "Translucent Glass Compositing", "Disable for maximum raw throughput on older integrated GPUs.");
-        auto* glassToggle = new ToggleSwitch(current.glassEnabled, page);
+        auto* glassRow = addGroupRow(g1, "Glass Blur", "");
+        m_glassToggle = new ToggleSwitch(current.glassEnabled, page);
+        auto* glassToggle = m_glassToggle;
         m_switches.push_back(glassToggle);
         glassToggle->onToggled = [this](bool on) {
             OSTheme t = m_hooks.getTheme();
@@ -690,7 +664,7 @@ private:
         };
         glassRow->addWidget(glassToggle);
 
-        auto* hibRow = addGroupRow(g1, "Memory Saver (Hibernate)", "Closes background windows and purges cached pixmaps.");
+        auto* hibRow = addGroupRow(g1, "Memory Saver", "");
         auto* hibBtn = makeSecondaryBtn("Hibernate Now", page);
         connect(hibBtn, &QPushButton::clicked, this, [this]() {
             if (m_hooks.onTriggerHibernate) m_hooks.onTriggerHibernate();
@@ -708,11 +682,11 @@ private:
         lay->setContentsMargins(24, 20, 24, 20);
         lay->setSpacing(12);
 
-        addPageHeader(lay, "Display & Scaling", "Adjust shell resolution, DPI scale, and typography.");
+        addPageHeader(lay, "Display", "");
 
         auto* g1 = beginGroup(lay, "Window & Resolution");
 
-        auto* resRow = addGroupRow(g1, "Resolution Presets", "Choose a standard window resolution or toggle native fullscreen.", false);
+        auto* resRow = addGroupRow(g1, "Resolution", "", false);
         auto* resCombo = new QComboBox(page);
         resCombo->setFixedWidth(185);
         const QList<QPair<QString, QSize>> presets = {
@@ -763,7 +737,7 @@ private:
         resRow->addWidget(applyResBtn);
         resRow->addWidget(fsBtn);
 
-        auto* custRow = addGroupRow(g1, "Custom Resolution", "Enter any exact width and height for the T OS window.");
+        auto* custRow = addGroupRow(g1, "Custom Size", "");
         auto* wSpin = new QSpinBox(page);
         wSpin->setRange(640, 3840);
         wSpin->setSingleStep(20);
@@ -784,7 +758,7 @@ private:
         custRow->addWidget(hSpin);
         custRow->addWidget(applyCustBtn);
 
-        auto* scRow = addGroupRow(g1, "Interface Scale", "Scales taskbar, window headers, and launcher proportions.");
+        auto* scRow = addGroupRow(g1, "Scale", "");
         auto* scSlider = new QSlider(Qt::Horizontal, page);
         scSlider->setFixedWidth(160);
         scSlider->setRange(75, 135);
@@ -814,7 +788,7 @@ private:
 
         auto* g2 = beginGroup(lay, "Icons & Typography");
 
-        auto* iconRow = addGroupRow(g2, "Desktop Icon Size", "Adjusts icon grid cell dimensions.", false);
+        auto* iconRow = addGroupRow(g2, "Desktop Icon Size", "", false);
         m_iconSizeLabel = new QLabel(QString::number(current.iconSize) + "px", page);
         m_rowSubs.push_back(m_iconSizeLabel);
         auto* btnDec = makeSecondaryBtn("−", page);
@@ -835,7 +809,7 @@ private:
         iconRow->addWidget(btnDec);
         iconRow->addWidget(btnInc);
 
-        auto* visRow = addGroupRow(g2, "Show Desktop Icons", "Toggle visibility of app shortcuts and desktop files.");
+        auto* visRow = addGroupRow(g2, "Show Desktop Icons", "");
         auto* visToggle = new ToggleSwitch(current.showDesktopIcons, page);
         m_switches.push_back(visToggle);
         visToggle->onToggled = [this](bool show) {
@@ -845,7 +819,7 @@ private:
         };
         visRow->addWidget(visToggle);
 
-        auto* fontRow = addGroupRow(g2, "System Font Size", "Base text size across apps and menus.");
+        auto* fontRow = addGroupRow(g2, "Font Size", "");
         m_fontLabel = new QLabel(QString::number(current.fontSize) + "px", page);
         m_rowSubs.push_back(m_fontLabel);
         auto* fDec = makeSecondaryBtn("A-", page);
@@ -866,7 +840,7 @@ private:
         fontRow->addWidget(fDec);
         fontRow->addWidget(fInc);
 
-        auto* famRow = addGroupRow(g2, "System Font Family", "Pick any installed font or load a custom .ttf / .otf file.");
+        auto* famRow = addGroupRow(g2, "Font Family", "");
         auto* famCombo = new QComboBox(page);
         m_fontFamCombo = famCombo;
         famCombo->setFixedWidth(185);
@@ -955,12 +929,13 @@ private:
         lay->setContentsMargins(24, 20, 24, 20);
         lay->setSpacing(12);
 
-        addPageHeader(lay, "Appearance", "Theme polarity, wallpaper, accent color, and panel geometry.");
+        addPageHeader(lay, "Appearance", "");
 
         auto* g1 = beginGroup(lay, "Theme & Backdrop");
 
-        auto* darkRow = addGroupRow(g1, "Dark Mode", "Switch windows, launcher, and panels between dark and light.", false);
-        auto* darkToggle = new ToggleSwitch(current.darkMode, page);
+        auto* darkRow = addGroupRow(g1, "Dark Mode", "", false);
+        m_darkToggle = new ToggleSwitch(current.darkMode, page);
+        auto* darkToggle = m_darkToggle;
         m_switches.push_back(darkToggle);
         darkToggle->onToggled = [this](bool on) {
             OSTheme t = m_hooks.getTheme();
@@ -969,9 +944,7 @@ private:
         };
         darkRow->addWidget(darkToggle);
 
-        auto* wpRow = addGroupRow(g1, "Wallpaper", "Active: " + current.backdropPreset.toUpper());
-        m_wpLabel = new QLabel("", page);
-        m_wpLabel->hide();
+        auto* wpRow = addGroupRow(g1, "Wallpaper", "");
         auto* pickBtn = new QPushButton("Choose Image...", page);
         pickBtn->setCursor(Qt::PointingHandCursor);
         m_primaryBtns.push_back(pickBtn);
@@ -988,7 +961,7 @@ private:
             wpRow->addWidget(b);
         }
 
-        auto* accRow = addGroupRow(g1, "Accent Color", "Applied to active selections, toggles, and focus outlines.");
+        auto* accRow = addGroupRow(g1, "Accent Color", "");
         for (const auto& [label, hex] : QList<QPair<QString, QString>>{
                 {"Cobalt", "#3b82f6"}, {"Emerald", "#10b981"}, {"Violet", "#8b5cf6"}, {"Rose", "#f43f5e"}, {"Amber", "#f59e0b"}}) {
             auto* b = new QPushButton(label, page);
@@ -1049,13 +1022,13 @@ private:
             row->addWidget(valLbl);
         };
 
-        addSliderSetting(g2, "Glass Blur Radius", "Blur strength behind translucent panels.", 8, 60, current.glassBlur, "px",
+        addSliderSetting(g2, "Glass Blur", "", 8, 60, current.glassBlur, "px",
                          m_blurLbl, [](OSTheme& t, int v) { t.glassBlur = v; }, false);
-        addSliderSetting(g2, "Taskbar Opacity", "Translucency of the bottom taskbar.", 15, 100, current.taskbarOpacity, "%",
+        addSliderSetting(g2, "Taskbar Opacity", "", 0, 100, current.taskbarOpacity, "%",
                          m_tbOpacityLbl, [](OSTheme& t, int v) { t.taskbarOpacity = v; });
-        addSliderSetting(g2, "Taskbar Height", "Height of the bottom panel.", 38, 60, current.taskbarHeight, "px",
+        addSliderSetting(g2, "Taskbar Height", "", 38, 60, current.taskbarHeight, "px",
                          m_tbHeightLbl, [](OSTheme& t, int v) { t.taskbarHeight = v; });
-        addSliderSetting(g2, "Corner Radius", "Roundness of windows and popups.", 0, 20, qBound(0, current.cornerRadius, 20), "px",
+        addSliderSetting(g2, "Corner Radius", "", 0, 20, qBound(0, current.cornerRadius, 20), "px",
                          m_radiusLbl, [](OSTheme& t, int v) { t.cornerRadius = v; });
 
         lay->addStretch();
@@ -1085,10 +1058,10 @@ private:
         lay->setContentsMargins(24, 20, 24, 20);
         lay->setSpacing(12);
 
-        addPageHeader(lay, "Mouse & Pointer", "Customize pointer style, size, and color across T OS.");
+        addPageHeader(lay, "Cursor", "");
 
         auto* g1 = beginGroup(lay, "Pointer Preview");
-        auto* prevRow = addGroupRow(g1, "Custom T OS Pointer", "Enable custom vector pointer rendering instead of the host OS cursor.", false);
+        auto* prevRow = addGroupRow(g1, "Custom Cursor", "", false);
 
         m_cursorPreviewBox = new QLabel(page);
         m_cursorPreviewBox->setFixedSize(64, 52);
@@ -1106,7 +1079,7 @@ private:
 
         auto* g2 = beginGroup(lay, "Appearance & Size");
 
-        auto* styleRow = addGroupRow(g2, "Pointer Style", "Choose your preferred pointer silhouette.", false);
+        auto* styleRow = addGroupRow(g2, "Style", "", false);
         for (const auto& [lbl, id] : QList<QPair<QString, QString>>{
                 {"Classic", "arrow"}, {"Modern", "modern"}, {"Dot", "minimal"}, {"Crosshair", "crosshair"}}) {
             auto* b = new QPushButton(lbl, page);
@@ -1121,7 +1094,7 @@ private:
             styleRow->addWidget(b);
         }
 
-        auto* colRow = addGroupRow(g2, "Pointer Color", "Match your active theme, high-contrast, or accent color.");
+        auto* colRow = addGroupRow(g2, "Color", "");
         for (const auto& [lbl, id] : QList<QPair<QString, QString>>{
                 {"Auto", "auto"}, {"White", "white"}, {"Black", "black"}, {"Accent", "accent"}}) {
             auto* b = new QPushButton(lbl, page);
@@ -1136,7 +1109,7 @@ private:
             colRow->addWidget(b);
         }
 
-        auto* sizeRow = addGroupRow(g2, "Pointer Size", "Scale pointer size from compact (18px) to large (40px).");
+        auto* sizeRow = addGroupRow(g2, "Size", "");
         auto* sizeSl = new QSlider(Qt::Horizontal, page);
         sizeSl->setFixedWidth(160);
         sizeSl->setRange(18, 40);
@@ -1179,7 +1152,8 @@ private:
         m_accAvatarLbl->setStyleSheet("background: transparent; border: none;");
         m_accAvatarLbl->setPixmap(OSIcons::accountAvatarPixmap(cur.avatarPath, 44, avCol));
 
-        m_accNameLbl->setText(cur.displayName);
+        m_accNameLbl->setTextFormat(Qt::PlainText);
+        m_accNameLbl->setText(sanitizeSingleLine(cur.displayName, 40));
         m_accMetaLbl->setText(QString("@%1  ·  %2  ·  %3")
             .arg(cur.username, cur.role, cur.hasPassword() ? "Password Protected" : "No Password"));
 
@@ -1215,7 +1189,8 @@ private:
 
             auto* infoCol = new QVBoxLayout();
             infoCol->setSpacing(1);
-            auto* nl = new QLabel(acc.displayName + (isActive ? "  (Signed In)" : ""), rowW);
+            auto* nl = new QLabel(sanitizeSingleLine(acc.displayName, 36) + (isActive ? " (Active)" : ""), rowW);
+            nl->setTextFormat(Qt::PlainText);
             nl->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 600; background: transparent;")
                 .arg(theme.textPrimary()).arg(theme.scaledFont(12)));
             auto* sl = new QLabel(QString("@%1  ·  %2  ·  %3")
@@ -1256,7 +1231,7 @@ private:
                     connect(delBtn, &QPushButton::clicked, this, [this, targetUser]() {
                         if (!m_hooks.getAccounts || !m_hooks.onAccountsChanged) return;
                         if (QMessageBox::question(this->window(), "Remove Account",
-                            "Remove user account '@" + targetUser + "'?") != QMessageBox::Yes) return;
+                            "Remove account '@" + sanitizeSingleLine(targetUser, 32) + "'?", QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
                         AccountStore st = m_hooks.getAccounts();
                         int idx = st.indexOf(targetUser);
                         if (idx >= 0 && st.accounts.size() > 1) {
@@ -1279,7 +1254,7 @@ private:
         lay->setContentsMargins(24, 20, 24, 20);
         lay->setSpacing(12);
 
-        addPageHeader(lay, "User Accounts", "Manage local T OS accounts, passwords, and boot login.");
+        addPageHeader(lay, "Accounts", "");
 
         AccountStore initStore = m_hooks.getAccounts ? m_hooks.getAccounts() : AccountStore{};
 
@@ -1315,7 +1290,7 @@ private:
         curLay->addWidget(lockBtn);
         gCur->addWidget(curW);
 
-        auto* avRow = addGroupRow(gCur, "Account Avatar", "Defaults to the T OS wolf logo, or choose any image from your files.");
+        auto* avRow = addGroupRow(gCur, "Avatar", "");
         auto* btnPickAv  = makeSecondaryBtn("Change Image...", page);
         auto* btnResetAv = makeSecondaryBtn("Default Logo", page);
         connect(btnPickAv, &QPushButton::clicked, this, [this]() {
@@ -1354,7 +1329,7 @@ private:
         avRow->addWidget(btnPickAv);
         avRow->addWidget(btnResetAv);
 
-        auto* editRow = addGroupRow(gCur, "Account Profile", "Update your display name, sign-in password, or avatar ring color.");
+        auto* editRow = addGroupRow(gCur, "Profile", "");
         auto* btnName = makeSecondaryBtn("Rename", page);
         auto* btnPass = makeSecondaryBtn("Set Password", page);
         auto* btnCol  = makeSecondaryBtn("Avatar Color", page);
@@ -1365,8 +1340,8 @@ private:
             int idx = st.indexOf(st.activeUsername);
             if (idx < 0) return;
             bool ok = false;
-            QString next = QInputDialog::getText(this->window(), "Display Name", "New display name:",
-                QLineEdit::Normal, st.accounts[idx].displayName, &ok).trimmed();
+            QString next = sanitizeSingleLine(QInputDialog::getText(this->window(), "Display Name", "New display name:",
+                QLineEdit::Normal, st.accounts[idx].displayName, &ok), 40);
             if (ok && !next.isEmpty()) {
                 st.accounts[idx].displayName = next;
                 m_hooks.onAccountsChanged(st);
@@ -1412,7 +1387,7 @@ private:
         editRow->addWidget(btnPass);
         editRow->addWidget(btnCol);
 
-        auto* bootLoginRow = addGroupRow(gCur, "Login Screen on Boot", "Show the T OS sign-in screen after boot completes.");
+        auto* bootLoginRow = addGroupRow(gCur, "Login Screen", "");
         auto* bootLoginToggle = new ToggleSwitch(initStore.requireLoginOnBoot, page);
         m_switches.push_back(bootLoginToggle);
         bootLoginToggle->onToggled = [this](bool on) {
@@ -1433,9 +1408,9 @@ private:
         addGrid->setSpacing(8);
 
         auto* uEdit = new QLineEdit(addW);
-        uEdit->setPlaceholderText("Username (e.g. user)");
+        uEdit->setPlaceholderText("Username");
         auto* dEdit = new QLineEdit(addW);
-        dEdit->setPlaceholderText("Display Name (e.g. user)");
+        dEdit->setPlaceholderText("Display name");
         auto* pEdit = new QLineEdit(addW);
         pEdit->setPlaceholderText("Password (optional)");
         pEdit->setEchoMode(QLineEdit::Password);
@@ -1453,7 +1428,7 @@ private:
 
         connect(btnAddUser, &QPushButton::clicked, this, [this, uEdit, dEdit, pEdit, rCombo]() {
             if (!m_hooks.getAccounts || !m_hooks.onAccountsChanged) return;
-            QString uname = uEdit->text().trimmed().toLower();
+            QString uname = sanitizeSingleLine(uEdit->text(), 32).toLower();
             uname.remove(' ');
             if (uname.isEmpty()) {
                 QMessageBox::warning(this->window(), "Add User", "Please enter a valid username.");
@@ -1467,7 +1442,7 @@ private:
             static const QStringList palette = {"#3b82f6", "#10b981", "#8b5cf6", "#f43f5e", "#f59e0b", "#06b6d4"};
             OSAccount a;
             a.username = uname;
-            a.displayName = dEdit->text().trimmed().isEmpty() ? uname : dEdit->text().trimmed();
+            a.displayName = dEdit->text().trimmed().isEmpty() ? uname : sanitizeSingleLine(dEdit->text(), 40);
             a.role = rCombo->currentText();
             a.avatarColor = palette[st.accounts.size() % palette.size()];
             if (!pEdit->text().isEmpty()) {
@@ -1499,16 +1474,16 @@ private:
         lay->setContentsMargins(24, 20, 24, 20);
         lay->setSpacing(12);
 
-        addPageHeader(lay, "Date & Time", "Configure taskbar clock format, timezone, and manual offset.");
+        addPageHeader(lay, "Date & Time", "");
 
         auto* g1 = beginGroup(lay, "Clock");
 
-        auto* prevRow = addGroupRow(g1, "Current T OS Time", "Live taskbar readout.", false);
+        auto* prevRow = addGroupRow(g1, "Current Time", "", false);
         m_clockPreview = new QLabel(current.formattedClock().replace('\n', "  ·  "), page);
         m_rowTitles.push_back(m_clockPreview);
         prevRow->addWidget(m_clockPreview);
 
-        auto* tzRow = addGroupRow(g1, "Timezone", "Select local system time or any IANA zone.");
+        auto* tzRow = addGroupRow(g1, "Timezone", "");
         auto* tzCombo = new QComboBox(page);
         m_tzCombo = tzCombo;
         tzCombo->setFixedWidth(210);
@@ -1526,7 +1501,7 @@ private:
         });
         tzRow->addWidget(tzCombo);
 
-        auto* dfRow = addGroupRow(g1, "Date Format", "Format displayed under the taskbar clock.");
+        auto* dfRow = addGroupRow(g1, "Date Format", "");
         auto* dfCombo = new QComboBox(page);
         dfCombo->setFixedWidth(180);
         dfCombo->addItems({"dd MMM yyyy", "yyyy-MM-dd", "MM/dd/yyyy", "ddd, dd MMM", "dd/MM/yyyy"});
@@ -1539,7 +1514,7 @@ private:
         });
         dfRow->addWidget(dfCombo);
 
-        auto* hrRow = addGroupRow(g1, "24-Hour Clock", "Use 00:00–23:59 instead of AM/PM.");
+        auto* hrRow = addGroupRow(g1, "24-Hour Clock", "");
         auto* hrToggle = new ToggleSwitch(current.use24HourClock, page);
         m_switches.push_back(hrToggle);
         hrToggle->onToggled = [this](bool on) {
@@ -1549,7 +1524,7 @@ private:
         };
         hrRow->addWidget(hrToggle);
 
-        auto* secRow = addGroupRow(g1, "Show Seconds", "Display seconds on the taskbar clock.");
+        auto* secRow = addGroupRow(g1, "Show Seconds", "");
         auto* secToggle = new ToggleSwitch(current.showSeconds, page);
         m_switches.push_back(secToggle);
         secToggle->onToggled = [this](bool on) {
@@ -1560,7 +1535,7 @@ private:
         secRow->addWidget(secToggle);
 
         auto* g2 = beginGroup(lay, "Manual Offset");
-        auto* offRow = addGroupRow(g2, "Shift Days / Minutes", "Adjusts T OS clock without modifying the Linux host clock.", false);
+        auto* offRow = addGroupRow(g2, "Time Offset", "", false);
         auto* daySpin = new QSpinBox(page);
         daySpin->setRange(-3650, 3650);
         daySpin->setPrefix("D: ");
@@ -1601,11 +1576,11 @@ private:
         lay->setContentsMargins(24, 20, 24, 20);
         lay->setSpacing(12);
 
-        addPageHeader(lay, "System & Privacy", "Sandbox isolation, pointer theme, and factory reset.");
+        addPageHeader(lay, "System", "");
 
         auto* g1 = beginGroup(lay, "Environment");
 
-        auto* sbRow = addGroupRow(g1, "Sandbox Mode (TOS_Space)", "Off by default for full Linux filesystem and host terminal. Enable to lock apps inside ~/TOS_Space/.", false);
+        auto* sbRow = addGroupRow(g1, "Sandbox Mode", "~/TOS_Space/", false);
         auto* sbToggle = new ToggleSwitch(current.sandboxMode, page);
         m_switches.push_back(sbToggle);
         sbToggle->onToggled = [this](bool on) {
@@ -1616,7 +1591,7 @@ private:
         sbRow->addWidget(sbToggle);
 
         auto* g2 = beginGroup(lay, "Reset");
-        auto* rstRow = addGroupRow(g2, "Restore Defaults", "Resets appearance, layout, and desktop icon positions.", false);
+        auto* rstRow = addGroupRow(g2, "Restore Defaults", "", false);
         auto* resetBtn = makeSecondaryBtn("Reset All Settings", page);
         connect(resetBtn, &QPushButton::clicked, this, [this]() { m_hooks.onResetDefaults(); });
         rstRow->addWidget(resetBtn);
@@ -1648,10 +1623,7 @@ private:
         m_aboutTitleLbl = h;
         m_aboutTitleLbl->setCursor(Qt::PointingHandCursor);
         m_aboutTitleLbl->installEventFilter(this);
-        auto* s = new QLabel("Desktop environment runtime and host kernel details.", page);
-        m_rowSubs.push_back(s);
         heroText->addWidget(h);
-        heroText->addWidget(s);
         heroRow->addLayout(heroText, 1);
         lay->addLayout(heroRow);
         lay->addSpacing(4);
@@ -1671,7 +1643,7 @@ private:
         uname(&uts);
 
         QList<QPair<QString, QString>> info = {
-            {"OS Shell",     "T OS Desktop (Native C++17 / Qt6)"},
+            {"OS Shell",     "T OS Desktop (Qt6 / X11)"},
             {"Hostname",     hostStr},
             {"Kernel",       OSPath::cleanKernelString()},
             {"Architecture", uts.machine},
@@ -1699,7 +1671,7 @@ private:
         lay->setContentsMargins(24, 20, 24, 20);
         lay->setSpacing(12);
 
-        addPageHeader(lay, "Developer Options", "Hidden background runtime diagnostics.");
+        addPageHeader(lay, "Developer", "");
         m_devGroupLay = beginGroup(lay, "Host & Container Probe");
 
         lay->addStretch();

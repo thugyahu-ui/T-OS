@@ -1,7 +1,6 @@
 #pragma once
 
 #include "OSWindow.hpp"
-#include "sandbox_core.h"
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -599,6 +598,7 @@ public:
 
         m_output = new QPlainTextEdit(m_outPanel);
         m_output->setReadOnly(true);
+        m_output->setMaximumBlockCount(4000);
         m_output->viewport()->setAutoFillBackground(false);
         outLay->addWidget(m_output, 1);
 
@@ -739,22 +739,10 @@ public:
         m_outBar->setStyleSheet(QString("background-color: %1; border-top: 1px solid %2; border-bottom: 1px solid %2;").arg(barBg, border));
         m_stdinRow->setStyleSheet(QString("background-color: %1; border-top: 1px solid %2;").arg(barBg, border));
 
-        QString secStyle = QString(
-            "QPushButton { background: %1; color: %2; border: 1px solid %3; "
-            "border-radius: 5px; padding: 4px 10px; font-size: %4px; }"
-            "QPushButton:hover { background: %5; }")
-            .arg(inputBg, theme.textPrimary(), border)
-            .arg(theme.scaledFont(11))
-            .arg(theme.darkMode ? "#3f3f46" : "#e4e4e7");
+        QString secStyle = OSStyle::btn(theme, false, 4, 10, theme.scaledFont(11));
         for (auto* b : m_secBtns) b->setStyleSheet(secStyle);
 
-        m_runBtn->setStyleSheet(QString(
-            "QPushButton { background: %1; color: %2; border: none; "
-            "border-radius: 5px; padding: 5px 12px; font-weight: bold; font-size: %3px; }"
-            "QPushButton:hover { background: %4; }")
-            .arg(theme.effectiveAccent(), theme.accentButtonText())
-            .arg(theme.scaledFont(11))
-            .arg(theme.accentHoverHex()));
+        m_runBtn->setStyleSheet(OSStyle::btn(theme, true, 5, 12, theme.scaledFont(11)));
 
         m_langBadge->setStyleSheet(QString(
             "color: %1; background: %2; border: 1px solid %3; border-radius: 4px; "
@@ -800,13 +788,13 @@ public:
 
     void openFile(const QString& path) {
         if (m_theme.sandboxMode && !OSPath::isInsideSandbox(path)) {
-            QMessageBox::warning(nullptr, "Sandbox Mode",
+            QMessageBox::warning(this->window(), "Sandbox Mode",
                 "Access outside /tos_space is restricted while Sandbox Mode is enabled.");
             return;
         }
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            QMessageBox::critical(nullptr, "Error", "Cannot open file:\n" + OSPath::toTosSpacePath(path));
+            QMessageBox::critical(this->window(), "Error", "Cannot open file:\n" + OSPath::toTosSpacePath(path));
             return;
         }
         QTextStream in(&f);
@@ -964,8 +952,8 @@ private:
 
     void newFile() {
         if (m_editor->document()->isModified()) {
-            auto ans = QMessageBox::question(nullptr, "Unsaved Changes",
-                "Discard unsaved changes and start a new file?");
+            auto ans = QMessageBox::question(this->window(), "Unsaved Changes",
+                "Discard unsaved changes?", QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
             if (ans != QMessageBox::Yes) return;
         }
         m_filePath.clear();
@@ -986,13 +974,13 @@ private:
     bool saveFile() {
         if (m_filePath.isEmpty()) return saveFileAs();
         if (m_theme.sandboxMode && !OSPath::isInsideSandbox(m_filePath)) {
-            QMessageBox::warning(nullptr, "Sandbox Mode",
+            QMessageBox::warning(this->window(), "Sandbox Mode",
                 "Cannot save outside /tos_space while Sandbox Mode is enabled.");
             return false;
         }
         QFile f(m_filePath);
         if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            QMessageBox::critical(nullptr, "Save Error", "Failed to write:\n" + OSPath::toTosSpacePath(m_filePath));
+            QMessageBox::critical(this->window(), "Save Error", "Failed to write:\n" + OSPath::toTosSpacePath(m_filePath));
             return false;
         }
         QTextStream out(&f);
@@ -1004,7 +992,7 @@ private:
     }
 
     bool saveFileAs() {
-        QFileDialog dlg(nullptr, "Save File As", OSPath::activeHome(m_theme.sandboxMode),
+        QFileDialog dlg(this->window(), "Save File As", OSPath::activeHome(m_theme.sandboxMode),
                         "All Files (*);;T OS Script (*.tos);;HTML (*.html);;Python (*.py);;C++ (*.cpp);;Shell (*.sh)");
         dlg.setAcceptMode(QFileDialog::AcceptSave);
         dlg.setOption(QFileDialog::DontUseNativeDialog, true);
@@ -1016,7 +1004,7 @@ private:
         if (dlg.exec() != QDialog::Accepted || dlg.selectedFiles().isEmpty()) return false;
         QString chosen = dlg.selectedFiles().first();
         if (m_theme.sandboxMode && !OSPath::isInsideSandbox(chosen)) {
-            QMessageBox::warning(nullptr, "Sandbox Mode",
+            QMessageBox::warning(this->window(), "Sandbox Mode",
                 "Cannot save outside /tos_space while Sandbox Mode is enabled.");
             return false;
         }
@@ -1046,7 +1034,7 @@ private:
                 appendOutput("[TLang] Running " + shownFile + "\n", m_theme.effectiveAccent());
                 onRunScriptFile(absFile);
             } else {
-                QMessageBox::warning(nullptr, "TLang", "TLang runner hook is not connected.");
+                QMessageBox::warning(this->window(), "TLang", "TLang runner hook is not connected.");
             }
             return;
         }

@@ -461,6 +461,7 @@ void DesktopShell::toggleStartMenu() {
         m_controlPopup->hide();
     }
     m_startMenuOpen = true;
+    refreshStartButtonStyle();
     bool midClose = (m_menuAnim != nullptr && m_startMenu->isVisible());
 
     updateStartMenuGeometry();
@@ -491,6 +492,7 @@ void DesktopShell::closeStartMenu(bool immediate) {
         return;
     }
     m_startMenuOpen = false;
+    refreshStartButtonStyle();
     if (m_startMenu->graphicsEffect()) m_startMenu->setGraphicsEffect(nullptr);
     closeUserSwitchMenu();
 

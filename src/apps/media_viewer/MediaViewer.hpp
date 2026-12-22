@@ -149,8 +149,7 @@ public:
         m_emptyTitle = new QLabel("Media Studio", emptyPage);
         m_emptyTitle->setAlignment(Qt::AlignCenter);
         m_emptySub = new QLabel(
-            "Open images (PNG, JPG, WebP, GIF) or videos (MP4, MKV, WebM, AVI).\n"
-            "Double-click any media file in File Manager or Desktop to launch.",
+            "Open an image or video file to view.",
             emptyPage);
         m_emptySub->setAlignment(Qt::AlignCenter);
 
@@ -479,7 +478,7 @@ public:
         QFileInfo info(filePath);
         if (!info.exists()) return;
         if (m_theme.sandboxMode && !OSPath::isInsideSandbox(info.absoluteFilePath())) {
-            QMessageBox::warning(nullptr, "Sandbox Mode",
+            QMessageBox::warning(this->window(), "Sandbox Mode",
                 "Access outside /tos_space is restricted while Sandbox Mode is enabled.");
             return;
         }
@@ -566,25 +565,8 @@ public:
         m_toolbar->setStyleSheet(QString("background-color: %1; border-bottom: 1px solid %2;").arg(barBg, border));
         m_imgBar->setStyleSheet(QString("background-color: %1; border-top: 1px solid %2;").arg(barBg, border));
 
-        m_btnOpen->setStyleSheet(QString(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 7px; "
-            "padding: 5px 12px; font-weight: 600; font-size: %3px; }"
-            "QPushButton:hover { background: %4; }")
-            .arg(theme.effectiveAccent(), theme.accentButtonText())
-            .arg(theme.scaledFont(11))
-            .arg(theme.accentHoverHex()));
-
-        QString secStyle = QString(
-            "QPushButton { background: %1; color: %2; border: 1px solid %3; "
-            "border-radius: 7px; padding: 4px 10px; font-size: %4px; font-weight: 500; }"
-            "QPushButton:hover { background: %5; border-color: %6; }"
-            "QPushButton:disabled { color: #71717a; }")
-            .arg(theme.darkMode ? "#27272a" : "#ffffff")
-            .arg(theme.textPrimary())
-            .arg(border)
-            .arg(theme.scaledFont(11))
-            .arg(theme.darkMode ? "#3f3f46" : "#f4f4f5")
-            .arg(theme.effectiveAccent());
+        m_btnOpen->setStyleSheet(OSStyle::btn(theme, true, 5, 12, theme.scaledFont(11)));
+        QString secStyle = OSStyle::btn(theme, false, 4, 10, theme.scaledFont(11));
 
         m_btnPrev->setStyleSheet(secStyle);
         m_btnNext->setStyleSheet(secStyle);
@@ -604,16 +586,7 @@ public:
             .arg(theme.textSecondary()).arg(theme.scaledFont(12)));
 
 #ifdef CPPOS_HAS_MULTIMEDIA
-        m_vidBar->setStyleSheet(QString(
-            "QFrame { background-color: %1; border-top: 1px solid %2; }"
-            "QSlider::groove:horizontal { height: 6px; background: %3; border-radius: 3px; }"
-            "QSlider::sub-page:horizontal { background: %4; border-radius: 3px; }"
-            "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -4px 0; "
-            "border-radius: 7px; background: %4; border: 2px solid %5; }")
-            .arg(barBg, border,
-                 theme.darkMode ? "#3f3f46" : "#d4d4d8",
-                 theme.effectiveAccent(),
-                 theme.darkMode ? "#18181b" : "#ffffff"));
+        m_vidBar->setStyleSheet(QString("QFrame { background-color: %1; border-top: 1px solid %2; } ").arg(barBg, border) + OSStyle::slider(theme));
 
         m_timeLabel->setStyleSheet(QString("color: %1; font-size: %2px; background: transparent;")
             .arg(theme.textPrimary()).arg(theme.scaledFont(11)));
@@ -793,15 +766,7 @@ private:
 
     void showResolutionMenu() {
         QMenu menu(this);
-        menu.setStyleSheet(QString(
-            "QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 4px; }"
-            "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
-            "QMenu::item:selected { background: %4; color: %5; }")
-            .arg(m_theme.darkMode ? "#18181b" : "#ffffff",
-                 m_theme.textPrimary(),
-                 m_theme.borderHex(),
-                 m_theme.effectiveAccent(),
-                 m_theme.accentButtonText()));
+        menu.setStyleSheet(OSStyle::menu(m_theme));
 
         if (m_nativeVideoSize.isValid()) {
             QAction* hdr = menu.addAction(QString("Source: %1×%2").arg(m_nativeVideoSize.width()).arg(m_nativeVideoSize.height()));

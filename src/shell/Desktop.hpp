@@ -71,7 +71,16 @@ private:
     QVector<LinuxAppManifest> m_termuxApps;
     QVector<OSWindow*> m_windows;
     QHash<OSWindow*, QPushButton*> m_taskbarBtns;
-    QHash<OSWindow*, QString> m_taskbarStyleKey;
+    struct TaskbarBtnState {
+        bool active = false, minimized = false, dark = false;
+        int scalePct = 100;
+        QString accent, iconPath;
+        bool operator==(const TaskbarBtnState& o) const {
+            return active == o.active && minimized == o.minimized && dark == o.dark &&
+                   scalePct == o.scalePct && accent == o.accent && iconPath == o.iconPath;
+        }
+    };
+    QHash<OSWindow*, TaskbarBtnState> m_taskbarStyleState;
     OSWindow* m_activeWin = nullptr;
 
     DesktopCanvas* m_desktop = nullptr;
@@ -102,6 +111,9 @@ private:
     QFileSystemWatcher* m_desktopWatcher = nullptr;
     QString m_watchedDesktopDir;
     QPointer<BootScreen> m_bootScreen;
+#ifdef CPPOS_HAS_WEBENGINE
+    QWebEngineView* m_webEngineKeepAlive = nullptr;
+#endif
 
     GlassFrame* m_startMenu = nullptr;
     AccountStore m_accounts;
@@ -193,9 +205,79 @@ private:
     QPushButton* m_recBtn = nullptr;
     QPushButton* m_shareBtn = nullptr;
     QPointer<BrowserWidget> m_activeShareBrowser;
+    struct BatteryState {
+        QString text;
+        QString color;
+        int fontPx = 0;
+        bool operator==(const BatteryState& o) const { return text == o.text && color == o.color && fontPx == o.fontPx; }
+    };
+    struct BackdropState {
+        QSize size;
+        bool dark = false;
+        QString preset;
+        QString path;
+        bool valid = false;
+        bool operator==(const BackdropState& o) const {
+            return valid && o.valid && size == o.size && dark == o.dark && preset == o.preset && path == o.path;
+        }
+    };
+    struct CursorState {
+        bool enabled = false, dark = false;
+        int size = 0;
+        QString style, colorMode, accent;
+        bool valid = false;
+        bool operator==(const CursorState& o) const {
+            return valid && o.valid && enabled == o.enabled && dark == o.dark && size == o.size &&
+                   style == o.style && colorMode == o.colorMode && accent == o.accent;
+        }
+    };
+    struct FontState {
+        QString family, customPath;
+        bool valid = false;
+        bool operator==(const FontState& o) const { return valid && o.valid && family == o.family && customPath == o.customPath; }
+    };
+    struct AppPaletteState {
+        bool dark = false, sandbox = false;
+        QString accent, fontFamily;
+        bool valid = false;
+        bool operator==(const AppPaletteState& o) const {
+            return valid && o.valid && dark == o.dark && sandbox == o.sandbox && accent == o.accent && fontFamily == o.fontFamily;
+        }
+    };
+    struct IconLayoutState {
+        int scalePct = 0, iconSize = 0;
+        bool showIcons = false, dark = false;
+        QString accent;
+        bool valid = false;
+        bool operator==(const IconLayoutState& o) const {
+            return valid && o.valid && scalePct == o.scalePct && iconSize == o.iconSize &&
+                   showIcons == o.showIcons && dark == o.dark && accent == o.accent;
+        }
+    };
+    struct ChromeState {
+        bool dark = false, glass = false, hibernate = false;
+        int radius = 0, tbHeight = 0, tbOpacity = 0, scalePct = 0;
+        QString accent;
+        bool valid = false;
+        bool operator==(const ChromeState& o) const {
+            return valid && o.valid && dark == o.dark && glass == o.glass && hibernate == o.hibernate &&
+                   radius == o.radius && tbHeight == o.tbHeight && tbOpacity == o.tbOpacity &&
+                   scalePct == o.scalePct && accent == o.accent;
+        }
+    };
+    struct GtkSyncState {
+        bool dark = false, sandbox = false;
+        QString gtkTheme, iconTheme;
+        bool valid = false;
+        bool operator==(const GtkSyncState& o) const {
+            return valid && o.valid && dark == o.dark && sandbox == o.sandbox &&
+                   gtkTheme == o.gtkTheme && iconTheme == o.iconTheme;
+        }
+    };
+
     QLabel* m_batteryLabel = nullptr;
     QTimer* m_batteryTimer = nullptr;
-    QString m_lastBatteryKey;
+    BatteryState m_batteryState;
     QPushButton* m_trayBtn = nullptr;
     QLabel* m_clockLabel = nullptr;
 
@@ -206,30 +288,36 @@ private:
 
     GlassFrame* m_controlPopup = nullptr;
     bool m_controlPopupOpen = false;
+    QLabel* m_ctrlHeader = nullptr;
+    QFrame* m_ctrlNetCard = nullptr;
     QLabel* m_netLabel = nullptr;
     QPushButton* m_wifiBtn = nullptr;
+    QPushButton* m_ctrlDarkBtn = nullptr;
+    QPushButton* m_ctrlGlassBtn = nullptr;
+    QPushButton* m_ctrlMuteBtn = nullptr;
+    QPushButton* m_ctrlSettingsBtn = nullptr;
     QSlider* m_volSlider = nullptr;
     QLabel* m_volVal = nullptr;
     QSlider* m_briSlider = nullptr;
     QLabel* m_briVal = nullptr;
+    int m_lastUnmutedVol = 60;
     QString m_lastClockText;
     QString m_iconThemeName;
     QString m_defaultIconThemeName;
     QString m_gtkThemeName;
-    QString m_lastGtkSyncKey;
+    GtkSyncState m_gtkSyncState;
 
     QPixmap m_wallpaperRaw;
     QPixmap m_renderedBackdrop;
     QPixmap m_blurredBackdrop;
-    QSize m_lastBackdropSize;
-    QString m_lastBaseKey;
+    BackdropState m_backdropState;
     int m_lastBlurRadius = -1;
-    QString m_lastAppStyleKey;
-    QString m_lastChromeKey;
+    AppPaletteState m_appPaletteState;
+    ChromeState m_chromeState;
     QString m_defaultFontFamily;
-    QString m_lastFontKey;
-    QString m_lastCursorKey;
-    QString m_lastIconLayoutKey;
+    FontState m_fontState;
+    CursorState m_cursorState;
+    IconLayoutState m_iconLayoutState;
     int m_savedWinW = 0;
     int m_savedWinH = 0;
     bool m_savedFullscreen = false;
@@ -243,6 +331,7 @@ private:
     int currentTaskbarH() const;
     QRect desktopWorkArea() const;
     void positionTaskbar();
+    bool hasVisibleSettingsWindow() const;
     PerfSnapshot capturePerfSnapshot() const;
     void updatePerfHud();
 
@@ -306,6 +395,7 @@ private:
 
     QString queryActiveNetwork() const;
     void refreshControlCenter();
+    void refreshControlQuickButtons();
     static QStringList splitNmcliEscaped(const QString& line);
     void openWifiManager();
     void toggleControlPopup();
@@ -347,7 +437,6 @@ private:
     void showDesktopFileMenu(const QString& fullPath, const QString& key, const QPoint& globalPos);
 
     static QPixmap blurPixmap(const QPixmap& src, int radius);
-    QString currentBaseKey() const;
     void rebuildBlurredBackdrop();
     void rebuildBackdrops(bool deferBlur = false);
     void applyCustomCursor(bool enabled);
@@ -389,6 +478,7 @@ private:
     void launchLinuxApp(const LinuxAppManifest& m, const QString& fileArg = "");
     void launchApp(const AppSpec& spec, const QString& initialFile = "");
 
+    void refreshStartButtonStyle();
     void refreshTaskbarStyles();
     void toggleStartMenu();
     void closeStartMenu(bool immediate = false);

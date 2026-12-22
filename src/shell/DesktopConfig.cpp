@@ -848,11 +848,9 @@ void DesktopShell::applyIconPack(const QString& themeName, bool rebuild) {
 }
 
 void DesktopShell::syncGtkThemeEnvironment(bool force) {
-    QString key = QString("%1|%2|%3|%4")
-        .arg(m_theme.darkMode ? 1 : 0).arg(m_gtkThemeName.trimmed(), m_iconThemeName)
-        .arg(m_theme.sandboxMode ? 1 : 0);
-    if (!force && key == m_lastGtkSyncKey) return;
-    m_lastGtkSyncKey = key;
+    GtkSyncState next{m_theme.darkMode, m_theme.sandboxMode, m_gtkThemeName.trimmed(), m_iconThemeName, true};
+    if (!force && next == m_gtkSyncState) return;
+    m_gtkSyncState = next;
 
     QString gtk = m_gtkThemeName.trimmed();
     if (gtk.isEmpty()) gtk = m_theme.darkMode ? "Adwaita:dark" : "Adwaita";

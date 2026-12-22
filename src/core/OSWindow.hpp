@@ -36,6 +36,7 @@ public:
     }
 
     void setDarkMode(bool dark) {
+        if (m_dark == dark) return;
         m_dark = dark;
         update();
     }
@@ -44,7 +45,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        QColor col = m_dark ? QColor(161, 161, 170, 140) : QColor(82, 82, 91, 145);
+        QColor col = m_dark ? QColor(161, 161, 170, 130) : QColor(82, 82, 91, 135);
         p.setPen(QPen(col, 1.3, Qt::SolidLine, Qt::RoundCap));
         p.drawLine(6, 13, 13, 6);
         p.drawLine(10, 13, 13, 10);
@@ -147,8 +148,8 @@ public:
 
         m_titleBar = new TitleBar(this);
         auto* tbLay = new QHBoxLayout(m_titleBar);
-        tbLay->setContentsMargins(10, 0, 5, 0);
-        tbLay->setSpacing(8);
+        tbLay->setContentsMargins(10, 0, 6, 0);
+        tbLay->setSpacing(6);
 
         auto badge = appBadgeStyle(spec.id);
         m_badgeText = spec.icon.isEmpty() ? badge.first : spec.icon;
@@ -165,16 +166,14 @@ public:
         auto makeBtn = [&](const QString& text, bool danger = false) {
             auto* b = new QPushButton(text, m_titleBar);
             b->setCursor(Qt::PointingHandCursor);
+            b->setFocusPolicy(Qt::NoFocus);
             m_ctrlButtons.push_back({b, danger});
             return b;
         };
 
-        auto* btnMin = makeBtn("-");
-        m_btnMax = makeBtn("[]");
-        auto* btnClose = makeBtn("x", true);
-        btnMin->setText("—");
-        m_btnMax->setText("□");
-        btnClose->setText("×");
+        auto* btnMin = makeBtn("—");
+        m_btnMax = makeBtn("□");
+        auto* btnClose = makeBtn("×", true);
 
         tbLay->addWidget(btnMin);
         tbLay->addWidget(m_btnMax);
@@ -208,8 +207,7 @@ public:
         };
         m_titleBar->onDragMove = [this](QPoint gPos) {
             QPoint next = gPos - m_dragStartPos;
-            QRect work = workAreaProvider ? workAreaProvider()
-                       : (parentWidget() ? parentWidget()->rect() : QRect(0, 0, 1920, 1080));
+            QRect work = workArea();
             int minX = work.left() - width() + 80;
             int maxX = work.right() - 80;
             int maxY = qMax(work.top(), work.bottom() - (m_titleBar ? m_titleBar->height() : 36));
@@ -223,7 +221,7 @@ public:
         m_titleBar->onDragEnd = [this](QPoint gPos) {
             if (!parentWidget()) return;
             QPoint lp = parentWidget()->mapFromGlobal(gPos);
-            QRect work = workAreaProvider ? workAreaProvider() : parentWidget()->rect();
+            QRect work = workArea();
             if (lp.y() <= 6) toggleMaximize();
             else if (lp.x() <= 14) snapLeft();
             else if (lp.x() >= work.width() - 14) snapRight();
@@ -238,8 +236,11 @@ public:
         m_grip->onDragMove = [this](QPoint gPos) {
             if (isMaximized) return;
             QPoint d = gPos - m_resizeStartGlobal;
-            resize(qMax(minimumWidth(), m_resizeStartGeom.width() + d.x()),
-                   qMax(minimumHeight(), m_resizeStartGeom.height() + d.y()));
+            QRect work = workArea();
+            int maxW = qMax(minimumWidth(), work.right() - m_resizeStartGeom.left() + 1);
+            int maxH = qMax(minimumHeight(), work.bottom() - m_resizeStartGeom.top() + 1);
+            resize(qBound(minimumWidth(), m_resizeStartGeom.width() + d.x(), maxW),
+                   qBound(minimumHeight(), m_resizeStartGeom.height() + d.y(), maxH));
             m_prevGeometry = geometry();
         };
 
@@ -259,50 +260,56 @@ public:
     void setCustomIconPath(const QString& path) {
         if (m_customIconPath == path) return;
         m_customIconPath = path;
+        m_styleValid = false;
         updateTitleBarIcon();
     }
 
     void applyTheme(const OSTheme& theme) {
         m_theme = theme;
-        m_lastStyleKey.clear();
+        m_styleValid = false;
         setActiveStyle(m_isActive);
         if (onThemeChanged) onThemeChanged(theme);
     }
 
     void snapLeft() {
         if (!parentWidget()) return;
-        QRect work = workAreaProvider ? workAreaProvider() : parentWidget()->rect();
+        QRect work = workArea();
         if (!isMaximized) m_prevGeometry = geometry();
         isMaximized = false;
         m_btnMax->setText("□");
         updateFrameMargins();
         setActiveStyle(m_isActive);
-        animateToGeometry(QRect(work.x(), work.y(), work.width() / 2, work.height()), 140);
+        animateToGeometry(QRect(work.x(), work.y(), work.width() / 2, work.height()), 155);
     }
 
     void snapRight() {
         if (!parentWidget()) return;
-        QRect work = workAreaProvider ? workAreaProvider() : parentWidget()->rect();
+        QRect work = workArea();
         if (!isMaximized) m_prevGeometry = geometry();
         isMaximized = false;
         m_btnMax->setText("□");
         updateFrameMargins();
         setActiveStyle(m_isActive);
         int half = work.width() / 2;
-        animateToGeometry(QRect(work.x() + half, work.y(), work.width() - half, work.height()), 140);
+        animateToGeometry(QRect(work.x() + half, work.y(), work.width() - half, work.height()), 155);
     }
 
     void animateOpen() {
         QRect target = geometry();
         m_prevGeometry = target;
         if (isEmbeddedX11()) return;
-        int ms = m_theme.animMs(155);
+        int ms = m_theme.animMs(170);
         if (ms <= 0) return;
+
+        // Avoid geometry-resizing Chromium on open so WebEngine doesn't thrash layout
         if (spec.id == "browser") {
-            runPosAnim(QPoint(target.x(), target.y() + 20), target.topLeft(), ms, QEasingCurve::OutQuint);
+            runPosAnim(QPoint(target.x(), target.y() + 16), target.topLeft(), ms, QEasingCurve::OutExpo);
             return;
         }
-        runGeometryAnim(target.adjusted(10, 22, -10, 6), target, ms, QEasingCurve::OutQuint);
+        int dx = qBound(6, target.width() / 42, 16);
+        int dy = qBound(6, target.height() / 42, 14);
+        QRect start = target.adjusted(dx, dy + 12, -dx, 12 - dy);
+        runGeometryAnim(start, target, ms, QEasingCurve::OutExpo);
     }
 
     void focusWindow() {
@@ -317,37 +324,38 @@ public:
         bool useGlass = m_theme.glassEnabled && !m_theme.hibernateMode;
         int rad = isMaximized ? 0 : qBound(0, m_theme.cornerRadius, 20);
 
-        QString styleKey = QString("%1|%2|%3|%4|%5|%6|%7")
-            .arg(active ? 1 : 0).arg(m_theme.darkMode ? 1 : 0).arg(useGlass ? 1 : 0)
-            .arg(rad).arg(m_theme.effectiveAccent(), m_customIconPath)
-            .arg(m_theme.desktopScale, 0, 'f', 2);
-        if (styleKey == m_lastStyleKey) return;
-        m_lastStyleKey = styleKey;
+        StyleState next{
+            active, m_theme.darkMode, useGlass, rad,
+            qRound(m_theme.desktopScale * 100.0),
+            m_theme.effectiveAccent(), m_customIconPath
+        };
+        if (m_styleValid && next == m_styleState) return;
+        m_styleState = next;
+        m_styleValid = true;
 
         m_titleBar->setFixedHeight(m_theme.scaled(36));
         updateTitleBarIcon();
         if (m_grip) m_grip->setDarkMode(m_theme.darkMode);
 
-        int bw = m_theme.scaled(32);
-        int bh = m_theme.scaled(26);
-        QString baseFg = m_theme.textSecondary();
+        int bw = m_theme.scaled(30);
+        int bh = m_theme.scaled(24);
+        QString baseFg = active ? m_theme.textSecondary() : (m_theme.darkMode ? "#71717a" : "#9ca3af");
         for (const auto& pair : m_ctrlButtons) {
             pair.first->setFixedSize(bw, bh);
             QString hvBg = pair.second
-                ? (m_theme.darkMode ? "#7f1d1d" : "#fee2e2")
+                ? (m_theme.darkMode ? "#dc2626" : "#ef4444")
                 : m_theme.hoverOverlay();
-            QString hvFg = pair.second
-                ? (m_theme.darkMode ? "#fecaca" : "#dc2626")
-                : m_theme.textPrimary();
+            QString hvFg = pair.second ? "#ffffff" : m_theme.textPrimary();
             pair.first->setStyleSheet(QString(
-                "QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; font-size: %2px; font-weight: 600; }"
+                "QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; "
+                "font-size: %2px; font-weight: 600; }"
                 "QPushButton:hover { background: %3; color: %4; }")
                 .arg(baseFg).arg(m_theme.scaledFont(13)).arg(hvBg, hvFg));
         }
 
         QColor border = active
-            ? QColor(m_theme.effectiveAccent())
-            : (m_theme.darkMode ? QColor("#2e2e38") : QColor("#c8c8d2"));
+            ? (m_theme.darkMode ? QColor(255, 255, 255, 44) : QColor(24, 24, 27, 48))
+            : (m_theme.darkMode ? QColor(255, 255, 255, 18) : QColor(24, 24, 27, 22));
         QColor solidBg = m_theme.darkMode ? QColor("#14151a") : QColor("#ffffff");
         int innerRad = qMax(0, rad - 1);
 
@@ -356,20 +364,21 @@ public:
         QString tbBg;
         if (m_theme.darkMode) {
             tbBg = useGlass
-                ? (active ? "rgba(30, 31, 38, 138)" : "rgba(20, 21, 26, 100)")
-                : (active ? "#1c1d24" : "#15161c");
+                ? (active ? "rgba(28, 30, 38, 152)" : "rgba(18, 20, 26, 108)")
+                : (active ? "#1b1c23" : "#14151b");
         } else {
             tbBg = useGlass
-                ? (active ? "rgba(255, 255, 255, 130)" : "rgba(244, 244, 246, 105)")
-                : (active ? "#ffffff" : "#f0f0f4");
+                ? (active ? "rgba(255, 255, 255, 148)" : "rgba(244, 245, 248, 115)")
+                : (active ? "#ffffff" : "#f1f2f6");
         }
 
         m_titleBar->setStyleSheet(QString(
             "background-color: %1; border-bottom: 1px solid %2; "
             "border-top-left-radius: %3px; border-top-right-radius: %3px;")
             .arg(tbBg, m_theme.borderHex()).arg(innerRad));
-        m_titleLabel->setStyleSheet(QString("color: %1; font-weight: 600; font-size: %2px; background: transparent;")
+        m_titleLabel->setStyleSheet(QString("color: %1; font-weight: %2; font-size: %3px; background: transparent;")
             .arg(active ? m_theme.textPrimary() : m_theme.textSecondary())
+            .arg(active ? 600 : 500)
             .arg(m_theme.scaledFont(12)));
     }
 
@@ -380,10 +389,10 @@ public:
         if (onVisibilityChanged) onVisibilityChanged(this, false);
         if (onMinimize) onMinimize(this);
 
-        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(125);
+        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(130);
         if (ms <= 0) { hide(); return; }
         QPoint p0 = pos();
-        runPosAnim(p0, QPoint(p0.x(), p0.y() + 34), ms, QEasingCurve::InQuad, [this, p0]() {
+        runPosAnim(p0, QPoint(p0.x(), p0.y() + 28), ms, QEasingCurve::InCubic, [this, p0]() {
             if (isMinimized) { hide(); move(p0); }
         });
     }
@@ -392,8 +401,7 @@ public:
         isMinimized = false;
         QRect target = m_prevGeometry;
         if (isMaximized) {
-            target = workAreaProvider ? workAreaProvider()
-                   : (parentWidget() ? parentWidget()->rect() : target);
+            target = workArea();
         } else if (target.width() < 200 || target.height() < 150) {
             target = QRect(160, 40, m_theme.scaled(spec.width), m_theme.scaled(spec.height));
             m_prevGeometry = target;
@@ -406,8 +414,8 @@ public:
         if (onVisibilityChanged) onVisibilityChanged(this, true);
         if (onFocus) onFocus(this);
 
-        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(150);
-        if (ms > 0) runPosAnim(QPoint(target.x(), target.y() + 24), target.topLeft(), ms, QEasingCurve::OutQuint);
+        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(160);
+        if (ms > 0) runPosAnim(QPoint(target.x(), target.y() + 22), target.topLeft(), ms, QEasingCurve::OutExpo);
     }
 
     void toggleMaximize() {
@@ -416,7 +424,7 @@ public:
         QRect target;
         if (!isMaximized) {
             m_prevGeometry = geometry();
-            target = workAreaProvider ? workAreaProvider() : parentWidget()->rect();
+            target = workArea();
             isMaximized = true;
             m_btnMax->setText("❐");
         } else {
@@ -426,7 +434,7 @@ public:
         }
         updateFrameMargins();
         setActiveStyle(m_isActive);
-        animateToGeometry(target, 140);
+        animateToGeometry(target, 155);
     }
 
     void closeWindow() {
@@ -434,14 +442,14 @@ public:
         m_closing = true;
         if (onBeforeClose) onBeforeClose();
 
-        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(100);
+        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(105);
         if (ms <= 0) {
             hide();
             if (onClose) onClose(this);
             return;
         }
         QPoint p0 = pos();
-        runPosAnim(p0, QPoint(p0.x(), p0.y() + 22), ms, QEasingCurve::InQuad, [this]() {
+        runPosAnim(p0, QPoint(p0.x(), p0.y() + 18), ms, QEasingCurve::InCubic, [this]() {
             hide();
             if (onClose) onClose(this);
         });
@@ -502,13 +510,14 @@ protected:
         if (m_resizeEdges != EdgeNone && (e->buttons() & Qt::LeftButton)) {
             QPoint d = e->globalPosition().toPoint() - m_resizeStartGlobal;
             QRect g = m_resizeStartGeom;
+            QRect work = workArea();
             int mw = minimumWidth();
             int mh = minimumHeight();
 
-            if (m_resizeEdges & EdgeRight) g.setRight(qMax(g.left() + mw - 1, g.right() + d.x()));
-            if (m_resizeEdges & EdgeBottom) g.setBottom(qMax(g.top() + mh - 1, g.bottom() + d.y()));
-            if (m_resizeEdges & EdgeLeft) g.setLeft(qMin(g.right() - mw + 1, g.left() + d.x()));
-            if (m_resizeEdges & EdgeTop) g.setTop(qMax(0, qMin(g.bottom() - mh + 1, g.top() + d.y())));
+            if (m_resizeEdges & EdgeRight) g.setRight(qBound(g.left() + mw - 1, g.right() + d.x(), work.right()));
+            if (m_resizeEdges & EdgeBottom) g.setBottom(qBound(g.top() + mh - 1, g.bottom() + d.y(), work.bottom()));
+            if (m_resizeEdges & EdgeLeft) g.setLeft(qBound(work.left(), g.left() + d.x(), g.right() - mw + 1));
+            if (m_resizeEdges & EdgeTop) g.setTop(qBound(work.top(), g.top() + d.y(), g.bottom() - mh + 1));
 
             if (g != geometry()) {
                 setGeometry(g);
@@ -556,15 +565,31 @@ protected:
     }
 
 private:
+    struct StyleState {
+        bool active = true;
+        bool dark = true;
+        bool glass = true;
+        int radius = 12;
+        int scalePct = 100;
+        QString accent;
+        QString iconPath;
+        bool operator==(const StyleState& o) const {
+            return active == o.active && dark == o.dark && glass == o.glass &&
+                   radius == o.radius && scalePct == o.scalePct &&
+                   accent == o.accent && iconPath == o.iconPath;
+        }
+    };
+
     OSTheme m_theme;
     bool m_isActive = true;
+    bool m_styleValid = false;
+    StyleState m_styleState;
     QVBoxLayout* m_rootLayout = nullptr;
     TitleBar* m_titleBar = nullptr;
     QLabel* m_badgeLabel = nullptr;
     QString m_badgeText = "APP";
     QString m_badgeColor = "#3b82f6";
     QString m_customIconPath;
-    QString m_lastStyleKey;
     QLabel* m_titleLabel = nullptr;
     QPushButton* m_btnMax = nullptr;
     QVector<QPair<QPushButton*, bool>> m_ctrlButtons;
@@ -579,9 +604,14 @@ private:
     QRect m_prevGeometry;
     bool m_closing = false;
 
+    QRect workArea() const {
+        if (workAreaProvider) return workAreaProvider();
+        return parentWidget() ? parentWidget()->rect() : QRect(0, 0, 1920, 1080);
+    }
+
     void updateTitleBarIcon() {
         if (!m_badgeLabel) return;
-        int px = m_theme.scaled(22);
+        int px = m_theme.scaled(20);
         m_badgeLabel->setFixedSize(px, px);
         QPixmap pm;
         if (!m_customIconPath.isEmpty()) {
@@ -614,7 +644,7 @@ private:
         if (isEmbeddedX11() || spec.id == "browser") { setGeometry(target); return; }
         int ms = m_theme.animMs(baseMs);
         if (ms <= 0) { setGeometry(target); return; }
-        runGeometryAnim(geometry(), target, ms, QEasingCurve::OutQuint);
+        runGeometryAnim(geometry(), target, ms, QEasingCurve::OutExpo);
     }
 
     void runGeometryAnim(const QRect& from, const QRect& to, int ms,

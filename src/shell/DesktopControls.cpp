@@ -22,15 +22,28 @@ QString DesktopShell::queryActiveNetwork() const {
     return "Disconnected";
 }
 
+void DesktopShell::refreshControlQuickButtons() {
+    auto stylePill = [this](QPushButton* b, bool active, const QString& label) {
+        if (!b) return;
+        b->setText(label);
+        b->setStyleSheet(OSStyle::btn(m_theme, active, 5, 10, m_theme.scaledFont(11)));
+    };
+    bool muted = (m_volSlider && m_volSlider->value() == 0);
+    stylePill(m_ctrlDarkBtn, m_theme.darkMode, m_theme.darkMode ? "Dark: On" : "Dark: Off");
+    stylePill(m_ctrlGlassBtn, m_theme.glassEnabled, m_theme.glassEnabled ? "Glass: On" : "Glass: Off");
+    stylePill(m_ctrlMuteBtn, !muted, muted ? "Muted" : "Sound: On");
+}
+
 void DesktopShell::refreshControlCenter() {
     if (!m_controlPopup) return;
-    m_netLabel->setText("Network: " + queryActiveNetwork());
+    m_netLabel->setText(queryActiveNetwork());
 
     int vol = tos_get_volume();
     m_volSlider->blockSignals(true);
     m_volSlider->setValue(vol >= 0 ? vol : 50);
     m_volVal->setText(vol >= 0 ? QString::number(vol) + "%" : "N/A");
     m_volSlider->blockSignals(false);
+    if (vol > 0) m_lastUnmutedVol = vol;
 
     int bri = tos_get_brightness();
     int safeBri = (bri >= 0) ? qBound(20, bri, 100) : 100;
@@ -39,6 +52,8 @@ void DesktopShell::refreshControlCenter() {
     m_briSlider->setValue(safeBri);
     m_briVal->setText(bri >= 0 ? QString::number(safeBri) + "%" : "N/A");
     m_briSlider->blockSignals(false);
+
+    refreshControlQuickButtons();
 }
 
 QStringList DesktopShell::splitNmcliEscaped(const QString& line) {
@@ -336,8 +351,8 @@ void DesktopShell::toggleControlPopup() {
         m_controlPopupOpen = false;
         if (!m_controlPopup->isVisible()) { updateEmbeddedX11Masks(); return; }
         QPoint cur = m_controlPopup->pos();
-        slideWidget(m_controlPopup, cur, QPoint(cur.x(), cur.y() + 20),
-                    m_theme.animMs(130), QEasingCurve::InCubic, m_ctrlAnim, [this]() {
+        slideWidget(m_controlPopup, cur, QPoint(cur.x(), cur.y() + 14),
+                    m_theme.animMs(125), QEasingCurve::InCubic, m_ctrlAnim, [this]() {
             if (!m_controlPopupOpen) m_controlPopup->hide();
         });
         return;
@@ -350,8 +365,8 @@ void DesktopShell::toggleControlPopup() {
                m_desktop->height() - currentTaskbarH() - m_controlPopup->height() - 10);
     m_controlPopup->show();
     m_controlPopup->raise();
-    slideWidget(m_controlPopup, QPoint(dst.x(), dst.y() + 20), dst,
-                m_theme.animMs(150), QEasingCurve::OutQuint, m_ctrlAnim, [this]() {
+    slideWidget(m_controlPopup, QPoint(dst.x(), dst.y() + 14), dst,
+                m_theme.animMs(160), QEasingCurve::OutExpo, m_ctrlAnim, [this]() {
         if (m_controlPopupOpen) m_controlPopup->update();
     });
 }

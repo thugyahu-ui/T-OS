@@ -510,18 +510,9 @@ public:
         m_pathEdit->setStyleSheet(editCss);
         m_searchEdit->setStyleSheet(editCss);
 
-        QString secBtnCss = QString(
-            "QPushButton { background: %1; color: %2; border: 1px solid %3; "
-            "border-radius: 5px; padding: 3px 9px; font-size: %4px; }"
-            "QPushButton:hover { background: %5; border-color: %6; }")
-            .arg(inputBg, textFg, border).arg(theme.scaledFont(11)).arg(hoverBg, accent);
-        m_sortOrderBtn->setStyleSheet(secBtnCss);
+        m_sortOrderBtn->setStyleSheet(OSStyle::btn(theme, false, 3, 9, theme.scaledFont(11)));
 
-        QString comboCss = QString(
-            "QComboBox { background: %1; color: %2; border: 1px solid %3; border-radius: 5px; padding: 3px 8px; font-size: %4px; }"
-            "QComboBox QAbstractItemView { background: %5; color: %2; selection-background-color: %6; selection-color: %7; border: 1px solid %3; }")
-            .arg(inputBg, textFg, border).arg(theme.scaledFont(11))
-            .arg(theme.darkMode ? "#18181b" : "#ffffff", accent, accTxt);
+        QString comboCss = OSStyle::combo(theme, theme.scaledFont(11));
         m_typeCombo->setStyleSheet(comboCss);
         m_sortCombo->setStyleSheet(comboCss);
 
@@ -593,7 +584,19 @@ private:
 
     QString m_currentPath;
     QString m_cachedFreeStr;
-    mutable QHash<QString, QIcon> m_iconCache;
+    struct IconKey {
+        bool isDir = false;
+        bool dark = false;
+        int px = 16;
+        QString badge;
+        bool operator==(const IconKey& o) const {
+            return isDir == o.isDir && dark == o.dark && px == o.px && badge == o.badge;
+        }
+    };
+    friend size_t qHash(const IconKey& k, size_t seed = 0) {
+        return qHashMulti(seed, k.isDir, k.dark, k.px, k.badge);
+    }
+    mutable QHash<IconKey, QIcon> m_iconCache;
     QFileInfoList m_rawEntries;
     QVector<QString> m_history;
     int m_histIdx = -1;
@@ -607,7 +610,7 @@ private:
 
     QIcon folderOrFileIcon(bool isDir, int px, const QString& badge = "") const {
         QString kind = isDir ? "file_folder" : "file_doc";
-        QString cacheKey = QString("%1|%2|%3|%4").arg(kind).arg(px).arg(badge).arg(m_theme.darkMode ? 1 : 0);
+        IconKey cacheKey{isDir, m_theme.darkMode, px, badge};
         auto it = m_iconCache.constFind(cacheKey);
         if (it != m_iconCache.constEnd()) return it.value();
 
@@ -685,7 +688,7 @@ private:
         int insertPos = 0;
         auto addSectionHdr = [&](const QString& txt) {
             auto* h = new QLabel(txt, m_sidebar);
-            h->setStyleSheet("color: #2e3436; font-size: 10px; font-weight: 700; letter-spacing: 0.4px; padding: 8px 10px 3px 10px; background: transparent;");
+            h->setStyleSheet(QString("color: %1; font-size: 10px; font-weight: 700; letter-spacing: 0.4px; padding: 8px 10px 3px 10px; background: transparent;").arg(m_theme.textSecondary()));
             m_sideHeaders.push_back(h);
             m_sbLayout->insertWidget(insertPos++, h);
         };
@@ -939,19 +942,7 @@ private:
         loadDir(m_currentPath, false);
     }
 
-    QString contextMenuStyle() const {
-        return QString(
-            "QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 4px; }"
-            "QMenu::item { padding: 5px 14px; border-radius: 4px; }"
-            "QMenu::item:selected { background: %4; color: %5; }"
-            "QMenu::item:disabled { color: #71717a; }"
-            "QMenu::separator { height: 1px; background: %3; margin: 4px 6px; }")
-            .arg(m_theme.darkMode ? "#18181b" : "#ffffff",
-                 m_theme.textPrimary(),
-                 m_theme.borderHex(),
-                 m_theme.effectiveAccent(),
-                 m_theme.accentButtonText());
-    }
+    QString contextMenuStyle() const { return OSStyle::menu(m_theme); }
 
     QStringList selectedPaths() const {
         QStringList paths;
@@ -1047,9 +1038,9 @@ private:
             }
         }
         QString prompt = (paths.size() == 1)
-            ? ("Permanently delete '" + QFileInfo(paths.first()).fileName() + "'?")
-            : QString("Permanently delete %1 selected items?").arg(paths.size());
-        if (QMessageBox::question(this, "Confirm Delete", prompt) != QMessageBox::Yes) return;
+            ? ("Delete '" + sanitizeSingleLine(QFileInfo(paths.first()).fileName(), 60) + "'?")
+            : QString("Delete %1 selected items?").arg(paths.size());
+        if (QMessageBox::question(this, "Confirm Delete", prompt, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
 
         int deleted = 0;
         for (const QString& target : paths) {
@@ -1210,7 +1201,7 @@ private:
         else if (chosen == actPaste) pasteHere();
         else if (chosen == actRename) renamePath(target);
         else if (chosen == actDelete) {
-            auto ans = QMessageBox::question(this, "Confirm Delete", "Permanently delete '" + info.fileName() + "'?");
+            auto ans = QMessageBox::question(this, "Confirm Delete", "Delete '" + sanitizeSingleLine(info.fileName(), 60) + "'?", QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
             if (ans == QMessageBox::Yes) {
                 bool ok = info.isDir() ? QDir(target).removeRecursively() : QFile::remove(target);
                 if (ok) loadDir(m_currentPath, false);

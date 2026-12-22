@@ -47,6 +47,7 @@
 #include <QWheelEvent>
 #include <QMetaObject>
 #include <atomic>
+#include <memory>
 #include <thread>
 #include <functional>
 
@@ -172,23 +173,6 @@ struct SharedBrowserProfile {
     }
 };
 
-inline void applyTosFileDialogSandbox(QFileDialog& dlg, const OSTheme& t) {
-    if (!t.sandboxMode) return;
-    QString sbRoot = OSPath::sandboxRoot();
-    QList<QUrl> urls;
-    urls << QUrl::fromLocalFile(sbRoot);
-    for (const QString& sub : QStringList{"Desktop", "Documents", "Downloads"}) {
-        QString p = QDir(sbRoot).filePath(sub);
-        QDir().mkpath(p);
-        urls << QUrl::fromLocalFile(p);
-    }
-    dlg.setSidebarUrls(urls);
-    QObject::connect(&dlg, &QFileDialog::directoryEntered, &dlg, [&dlg, sbRoot](const QString& dir) {
-        if (!OSPath::isInsideSandbox(dir)) {
-            dlg.setDirectory(sbRoot);
-        }
-    });
-}
 
 class TosWebPage : public QWebEnginePage {
 public:
@@ -230,7 +214,7 @@ protected:
         }
         dlg.setStyleSheet(buildGlobalDialogStyle(t));
         fixFileDialog(&dlg, t.darkMode);
-        applyTosFileDialogSandbox(dlg, t);
+        applyFileDialogSandbox(&dlg, t.sandboxMode);
 
         if (dlg.exec() == QDialog::Accepted) {
             return dlg.selectedFiles();
@@ -502,7 +486,6 @@ public:
         m_webSplitter->setHandleWidth(3);
 
         m_pages = new QStackedWidget(m_webSplitter);
-        m_pages->setAttribute(Qt::WA_OpaquePaintEvent, true);
         m_webSplitter->addWidget(m_pages);
 
         m_devPanel = new QFrame(m_webSplitter);
@@ -548,6 +531,7 @@ public:
         dlLay->setContentsMargins(12, 5, 10, 5);
         dlLay->setSpacing(8);
         m_dlLabel = new QLabel("Download ready", m_dlBar);
+        m_dlLabel->setTextFormat(Qt::PlainText);
         m_dlProg  = new QProgressBar(m_dlBar);
         m_dlProg->setRange(0, 100);
         m_dlProg->setFixedWidth(140);
@@ -698,8 +682,7 @@ public:
         newTab("");
 #else
         auto* fallback = new QLabel(
-            "T OS Browser requires Qt6 WebEngine.\n"
-            "Install qt6-webengine-dev and rebuild T OS.",
+            "Built-in browser requires Qt6 WebEngine.",
             this);
         fallback->setAlignment(Qt::AlignCenter);
         fallback->setStyleSheet(QString("color: %1; font-size: 13px; background: transparent;")
@@ -779,7 +762,6 @@ public:
         view->onInspectRequested = [this]() {
             if (!m_devToolsOpen) openDevTools();
         };
-        view->setAttribute(Qt::WA_OpaquePaintEvent, true);
 
         auto* page = new TosWebPage(m_profile, view);
         page->themeProvider = [this]() { return m_theme; };
@@ -884,12 +866,12 @@ public:
                     page->setFeaturePermission(origin, feature, QWebEnginePage::PermissionGrantedByUser);
                     return;
             }
-            QString host = origin.host().isEmpty() ? origin.toString() : origin.host();
+            QString host = sanitizeSingleLine(origin.host().isEmpty() ? origin.toString() : origin.host(), 48);
             bool granted = isScreenShare
                 ? confirmTosScreenShare(host)
                 : (QMessageBox::question(
                     this, "Site Permission",
-                    QString("%1 wants to use your %2.\nAllow access?").arg(host, featName)) == QMessageBox::Yes);
+                    QString("%1 wants to use your %2.\nAllow access?").arg(host, featName), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes);
             page->setFeaturePermission(
                 origin, feature,
                 granted ? QWebEnginePage::PermissionGrantedByUser
@@ -1029,13 +1011,7 @@ public:
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }")
             .arg(barBg, border));
 
-        if (m_searchCombo) {
-            m_searchCombo->setStyleSheet(QString(
-                "QComboBox { background: %1; color: %2; border: 1px solid %3; border-radius: 7px; padding: 4px 9px; font-size: %4px; }"
-                "QComboBox QAbstractItemView { background: %1; color: %2; selection-background-color: %5; selection-color: %6; }")
-                .arg(inputBg, theme.textPrimary(), border).arg(theme.scaledFont(11))
-                .arg(theme.effectiveAccent(), theme.accentButtonText()));
-        }
+        if (m_searchCombo) m_searchCombo->setStyleSheet(OSStyle::combo(theme, theme.scaledFont(11)));
 
         for (auto* l : m_drawerSections) {
             l->setStyleSheet(QString(
@@ -1139,6 +1115,7 @@ private:
     QPropertyAnimation* m_loadAnim = nullptr;
     QTimer* m_pollTimer = nullptr;
     bool m_closing = false;
+    std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
 
     QFrame* m_bookmarksBar = nullptr;
     QHBoxLayout* m_bookmarksLay = nullptr;
@@ -1408,6 +1385,7 @@ private:
     void prepareForShutdown() {
         if (m_closing) return;
         m_closing = true;
+        if (m_alive) m_alive->store(false, std::memory_order_release);
         if (m_pollTimer) m_pollTimer->stop();
         if (m_loadAnim) m_loadAnim->stop();
         if (m_drawerAnim) m_drawerAnim->stop();
@@ -1537,7 +1515,7 @@ private:
             if (!m_drawerOpen) m_drawer->hide();
             return;
         }
-        m_drawerAnim->setEasingCurve(m_drawerOpen ? QEasingCurve::OutCubic : QEasingCurve::InCubic);
+        m_drawerAnim->setEasingCurve(m_drawerOpen ? QEasingCurve::OutExpo : QEasingCurve::InCubic);
         m_drawerAnim->setDuration(ms);
         m_drawerAnim->setStartValue(m_drawer->maximumWidth());
         m_drawerAnim->setEndValue(targetW);
@@ -1671,7 +1649,7 @@ private:
                 else if (view->page()->isAudioMuted()) prefix = "[M] ";
                 else if (view->page()->recentlyAudible()) prefix = "[A] ";
             }
-            QString shortTitle = title.isEmpty() ? "New Tab" : title;
+            QString shortTitle = title.isEmpty() ? "New Tab" : sanitizeSingleLine(title, 36);
             if (shortTitle.length() > 18) shortTitle = shortTitle.left(17) + "...";
             m_tabTitleBtns[i]->setText(prefix + shortTitle);
         }
@@ -1770,19 +1748,7 @@ private:
         }
     }
 
-    QString contextMenuStyle() const {
-        return QString(
-            "QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 9px; padding: 5px; }"
-            "QMenu::item { padding: 6px 14px; border-radius: 5px; background: transparent; }"
-            "QMenu::item:selected { background: %4; color: %5; }"
-            "QMenu::item:disabled { color: #71717a; }"
-            "QMenu::separator { height: 1px; background: %3; margin: 4px 6px; }")
-            .arg(m_theme.darkMode ? "#18181b" : "#ffffff",
-                 m_theme.textPrimary(),
-                 m_theme.borderHex(),
-                 m_theme.effectiveAccent(),
-                 m_theme.accentButtonText());
-    }
+    QString contextMenuStyle() const { return OSStyle::menu(m_theme); }
 
     void handleDownload(QWebEngineDownloadRequest* dl) {
         if (!dl) return;
@@ -1797,7 +1763,7 @@ private:
         dlg.setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
         dlg.setStyleSheet(buildGlobalDialogStyle(m_theme));
         fixFileDialog(&dlg, m_theme.darkMode);
-        applyTosFileDialogSandbox(dlg, m_theme);
+        applyFileDialogSandbox(&dlg, m_theme.sandboxMode);
 
         if (dlg.exec() != QDialog::Accepted || dlg.selectedFiles().isEmpty()) {
             dl->cancel();
@@ -1911,7 +1877,7 @@ private:
         dlg.setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
         dlg.setStyleSheet(buildGlobalDialogStyle(m_theme));
         fixFileDialog(&dlg, m_theme.darkMode);
-        applyTosFileDialogSandbox(dlg, m_theme);
+        applyFileDialogSandbox(&dlg, m_theme.sandboxMode);
 
         if (dlg.exec() != QDialog::Accepted || dlg.selectedFiles().isEmpty()) return;
 
@@ -2091,15 +2057,15 @@ private:
                                        else closeDevTools();
                                    }, false);
 
-        addSection("PERFORMANCE (DISCORD / REDDIT)");
+        addSection("PERFORMANCE");
 
         addToggleRow("Auto-Sleep Tabs", "Freezes idle background tabs after 45s to save RAM/CPU.",
                      m_cfg.tabSleepEnabled, [this](bool on) { m_cfg.tabSleepEnabled = on; });
-        addToggleRow("Lite CSS Boost", "Cuts heavy blur/animation lag on Discord & Reddit.",
+        addToggleRow("Lite CSS Boost", "Disables heavy backdrop blur on complex pages.",
                      m_cfg.liteCssBoost, [this](bool on) { m_cfg.liteCssBoost = on; });
         addToggleRow("WebGL", "Disable for lower CPU load on software rendering.",
                      m_cfg.webglEnabled, [this](bool on) { m_cfg.webglEnabled = on; });
-        addToggleRow("Smooth Scroll", "Off = snappier scrolling on heavy feeds.",
+        addToggleRow("Smooth Scroll", "Smooth wheel scrolling on web pages.",
                      m_cfg.smoothScroll, [this](bool on) { m_cfg.smoothScroll = on; });
 
         addSection("BROWSER & DISPLAY");
@@ -2157,7 +2123,7 @@ private:
                      m_cfg.forceDarkWeb, [this](bool on) { m_cfg.forceDarkWeb = on; });
         addToggleRow("Autoplay Audio", "Allow media sound immediately.",
                      m_cfg.autoplayAudio, [this](bool on) { m_cfg.autoplayAudio = on; });
-        addToggleRow("Local Storage", "Required by Discord, YouTube, and web apps.",
+        addToggleRow("Local Storage", "Allow sites to store local data.",
                      m_cfg.localStorageEnabled, [this](bool on) { m_cfg.localStorageEnabled = on; });
         addToggleRow("JavaScript", "Disable on untrusted pages for max speed.",
                      m_cfg.javascriptEnabled, [this](bool on) { m_cfg.javascriptEnabled = on; });
@@ -2276,7 +2242,7 @@ private:
     bool confirmTosScreenShare(const QString& host) {
         auto ans = QMessageBox::question(
             this->window(), "Share T OS Screen",
-            QString("%1 wants to share your T OS Desktop window.\nAllow access?").arg(host.isEmpty() ? "This website" : host));
+            QString("%1 wants to share your screen.\nAllow access?").arg(host.isEmpty() ? "This site" : sanitizeSingleLine(host, 48)), QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         return ans == QMessageBox::Yes;
     }
 
@@ -2411,8 +2377,10 @@ private:
         m_fallbackFrameInFlight = true;
         QPointer<BrowserWidget> safeSelf(this);
         QPointer<QWebEngineView> safeView = m_fallbackView;
+        auto alive = m_alive;
 
-        std::thread([safeSelf, safeView, img = std::move(rawImg)]() mutable {
+        std::thread([safeSelf, safeView, alive, img = std::move(rawImg)]() mutable {
+            if (!alive->load(std::memory_order_acquire)) return;
             if (img.width() > 960 || img.height() > 540) {
                 img = img.scaled(960, 540, Qt::KeepAspectRatio, Qt::FastTransformation);
             }
@@ -2422,9 +2390,9 @@ private:
             img.save(&buf, "JPG", 62);
             QString b64 = jpgBytes.isEmpty() ? QString() : QString::fromLatin1(jpgBytes.toBase64());
 
-            if (!safeSelf) return;
-            QMetaObject::invokeMethod(safeSelf, [safeSelf, safeView, b64 = std::move(b64)]() {
-                if (!safeSelf || safeSelf->m_closing || safeSelf->m_fallbackView != safeView) return;
+            if (!alive->load(std::memory_order_acquire)) return;
+            QMetaObject::invokeMethod(qApp, [safeSelf, safeView, alive, b64 = std::move(b64)]() {
+                if (!alive->load(std::memory_order_acquire) || !safeSelf || safeSelf->m_closing || safeSelf->m_fallbackView != safeView) return;
                 if (b64.isEmpty() || !safeView || !safeView->page()) {
                     safeSelf->m_fallbackFrameInFlight = false;
                     return;
@@ -2889,7 +2857,7 @@ try {
 <body>
   <div class="box">
     <h1>T OS Web</h1>
-    <div class="sub">F12 DevTools · Ctrl+F Find · Ctrl+D Bookmark · Ctrl+Shift+T Reopen Tab</div>
+    <div class="sub">F12 DevTools  |  Ctrl+F Find  |  Ctrl+D Bookmark</div>
     <form action="%8" method="GET">
       <input name="q" placeholder="Search with %9..." autofocus />
       <button type="submit">Search</button>

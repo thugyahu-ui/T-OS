@@ -107,6 +107,15 @@ DesktopShell::DesktopShell() {
     tos_ensure_virtual_os_files(OSPath::sandboxRoot().toUtf8().constData());
     seedDefaultThemePacks();
     buildUI();
+#ifdef CPPOS_HAS_WEBENGINE
+    // Force Qt6 X11 GL backing store init at startup so opening Browser mid-session never blanks the desktop
+    m_webEngineKeepAlive = new QWebEngineView(m_desktop);
+    m_webEngineKeepAlive->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_webEngineKeepAlive->setFocusPolicy(Qt::NoFocus);
+    m_webEngineKeepAlive->setGeometry(-10, -10, 1, 1);
+    m_webEngineKeepAlive->lower();
+    m_webEngineKeepAlive->show();
+#endif
     loadConfig();
 
     if (!isStandaloneOS() && m_savedWinW >= 640 && m_savedWinH >= 480) {
@@ -279,15 +288,22 @@ PerfSnapshot DesktopShell::capturePerfSnapshot() const {
     return s;
 }
 
+bool DesktopShell::hasVisibleSettingsWindow() const {
+    for (OSWindow* w : m_windows) {
+        if (w && w->spec.id == "settings" && !w->isMinimized && w->isVisible()) return true;
+    }
+    return false;
+}
+
 void DesktopShell::updatePerfHud() {
     if (!m_perfHud) return;
+    const bool needPacing = m_theme.showPerfHud || hasVisibleSettingsWindow();
+    if (m_desktop) m_desktop->setPacingEnabled(needPacing);
     if (!m_theme.showPerfHud) {
         if (m_perfHud->isVisible()) m_perfHud->hide();
         if (m_hudTimer && m_hudTimer->isActive()) m_hudTimer->stop();
-        if (m_desktop) m_desktop->setPacingEnabled(false);
         return;
     }
-    if (m_desktop) m_desktop->setPacingEnabled(true);
     if (m_hudTimer && !m_hudTimer->isActive()) m_hudTimer->start(600);
 
     PerfSnapshot s = capturePerfSnapshot();
@@ -381,6 +397,7 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
     win->onVisibilityChanged = [this, embed](OSWindow*, bool) {
         if (embed) m_x11LastVisible.remove(embed);
         updateEmbeddedX11Masks();
+        updatePerfHud();
     };
     win->onFocus = [this, embed](OSWindow* w) {
         m_activeWin = w;
@@ -398,6 +415,7 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
         if (m_activeWin == w) m_activeWin = nullptr;
         refreshTaskbarStyles();
         updateEmbeddedX11Masks();
+        updatePerfHud();
         if (embed) reclaimX11Focus(this);
     };
     win->onClose = [this, embed, onLaunchSettled](OSWindow* w) {
@@ -413,7 +431,7 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
         }
 
         m_windows.removeOne(w);
-        m_taskbarStyleKey.remove(w);
+        m_taskbarStyleState.remove(w);
         if (auto* tb = m_taskbarBtns.take(w)) {
             m_taskbarAppsLayout->removeWidget(tb);
             tb->deleteLater();
@@ -425,8 +443,15 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
             }
         }
 
+        const bool wasBrowser = (w->spec.id == "browser");
         w->hide();
         w->deleteLater();
+        if (wasBrowser) {
+            QTimer::singleShot(60, this, [this]() {
+                if (m_desktop) m_desktop->update();
+                if (m_taskbar) m_taskbar->update();
+            });
+        }
 
         if (m_activeWin) {
             m_activeWin->setActiveStyle(true);
@@ -439,12 +464,14 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
         if (m_taskbar) m_taskbar->update();
         if (m_desktop) m_desktop->update();
         updateEmbeddedX11Masks();
+        updatePerfHud();
         if (!m_activeWin || !m_x11Embeds.contains(m_activeWin)) reclaimX11Focus(this);
     };
 
     m_windows.push_back(win);
     win->focusWindow();
     win->animateOpen();
+    if (win->spec.id == "settings") updatePerfHud();
     if (m_taskbar) {
         m_taskbar->raise();
         m_taskbar->update();
@@ -502,7 +529,7 @@ void DesktopShell::triggerHibernate() {
             }
             if (m_activeWin == w) m_activeWin = nullptr;
             m_windows.removeOne(w);
-            m_taskbarStyleKey.remove(w);
+            m_taskbarStyleState.remove(w);
             if (auto* btn = m_taskbarBtns.take(w)) {
                 m_taskbarAppsLayout->removeWidget(btn);
                 btn->deleteLater();
@@ -781,12 +808,11 @@ QString DesktopShell::findAssetPath(const QString& relativePath) const {
     if (relativePath.isEmpty()) return {};
     const QString appDir = QCoreApplication::applicationDirPath();
     QStringList roots = {
-        QDir(OSPath::sandboxRoot()).filePath("assets"),
         QDir(appDir).filePath("assets"),
         QDir(appDir).filePath("../assets"),
         QDir::current().filePath("assets"),
-        QDir::home().filePath("storage/shared/ThugMos/assets"),
-        QDir::home().filePath("ThugMos/assets"),
+        QDir(OSPath::sandboxRoot()).filePath("assets"),
+        QDir::home().filePath("storage/shared/T-OS Linux/assets"),
         QDir::home().filePath("T-OS/assets"),
         "/usr/share/tos/assets"
     };
@@ -902,9 +928,7 @@ QPixmap DesktopShell::blurPixmap(const QPixmap& src, int radius) {
     return out.scaled(src.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
-QString DesktopShell::currentBaseKey() const {
-    return QString("%1|%2|%3").arg(m_theme.darkMode ? 1 : 0).arg(m_theme.backdropPreset, m_theme.wallpaperPath);
-}
+
 
 void DesktopShell::rebuildBlurredBackdrop() {
     m_memCacheCleared = false;
@@ -926,12 +950,11 @@ void DesktopShell::rebuildBlurredBackdrop() {
 void DesktopShell::rebuildBackdrops(bool deferBlur) {
     if (!m_desktop || m_desktop->width() <= 0 || m_desktop->height() <= 0) return;
     QSize sz = m_desktop->size();
-    QString key = currentBaseKey();
+    BackdropState nextBase{sz, m_theme.darkMode, m_theme.backdropPreset, m_theme.wallpaperPath, true};
 
-    bool needBase = (sz != m_lastBackdropSize || key != m_lastBaseKey || m_renderedBackdrop.isNull());
+    bool needBase = (!(nextBase == m_backdropState) || m_renderedBackdrop.isNull());
     if (needBase) {
-        m_lastBackdropSize = sz;
-        m_lastBaseKey = key;
+        m_backdropState = nextBase;
 
         if (m_theme.backdropPreset == "image" && !m_wallpaperRaw.isNull()) {
             QPixmap sc = m_wallpaperRaw.scaled(sz, Qt::KeepAspectRatioByExpanding,
@@ -983,6 +1006,7 @@ void DesktopShell::rebuildBackdrops(bool deferBlur) {
             }
         }
         m_wallpaperLabel->setPixmap(m_renderedBackdrop);
+        if (m_taskbar) m_taskbar->update();
     }
 
     if (!m_theme.glassEnabled || m_theme.hibernateMode) {
@@ -1217,7 +1241,10 @@ void DesktopShell::buildUI() {
     sbLay->addWidget(m_shareBarStopBtn);
 
     m_taskbar = new GlassFrame(m_desktop);
-    m_taskbar->sharedBackdropProvider = [this]() -> const QPixmap* { return &m_blurredBackdrop; };
+    m_taskbar->sharedBackdropProvider = [this]() -> const QPixmap* {
+        if (m_theme.glassEnabled && !m_theme.hibernateMode && !m_blurredBackdrop.isNull()) return &m_blurredBackdrop;
+        return &m_renderedBackdrop;
+    };
     auto* tb = new QHBoxLayout(m_taskbar);
     tb->setContentsMargins(12, 4, 16, 4);
     tb->setSpacing(8);
@@ -1433,15 +1460,65 @@ void DesktopShell::buildUI() {
     m_controlPopup->hide();
 
     auto* cpLay = new QVBoxLayout(m_controlPopup);
-    cpLay->setContentsMargins(14, 12, 14, 12);
+    cpLay->setContentsMargins(14, 12, 14, 14);
     cpLay->setSpacing(10);
 
-    auto* netRow = new QHBoxLayout();
+    auto* hdrRow = new QHBoxLayout();
+    m_ctrlHeader = new QLabel("Quick Settings", m_controlPopup);
+    hdrRow->addWidget(m_ctrlHeader, 1);
+    m_ctrlSettingsBtn = new QPushButton("Settings", m_controlPopup);
+    m_ctrlSettingsBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_ctrlSettingsBtn, &QPushButton::clicked, this, [this]() {
+        if (m_controlPopupOpen) {
+            m_controlPopupOpen = false;
+            m_controlPopup->hide();
+            updateEmbeddedX11Masks(false);
+        }
+        launchApp(findAppSpec("settings"));
+    });
+    hdrRow->addWidget(m_ctrlSettingsBtn);
+    cpLay->addLayout(hdrRow);
+
+    auto* qRow = new QHBoxLayout();
+    qRow->setSpacing(6);
+    m_ctrlDarkBtn = new QPushButton("Dark", m_controlPopup);
+    m_ctrlGlassBtn = new QPushButton("Glass", m_controlPopup);
+    m_ctrlMuteBtn = new QPushButton("Audio", m_controlPopup);
+    for (auto* b : {m_ctrlDarkBtn, m_ctrlGlassBtn, m_ctrlMuteBtn}) {
+        b->setCursor(Qt::PointingHandCursor);
+        b->setFixedHeight(32);
+        qRow->addWidget(b, 1);
+    }
+    connect(m_ctrlDarkBtn, &QPushButton::clicked, this, [this]() {
+        m_theme.darkMode = !m_theme.darkMode;
+        applyThemeAll(true);
+        refreshControlQuickButtons();
+    });
+    connect(m_ctrlGlassBtn, &QPushButton::clicked, this, [this]() {
+        m_theme.glassEnabled = !m_theme.glassEnabled;
+        applyThemeAll(true);
+        refreshControlQuickButtons();
+    });
+    connect(m_ctrlMuteBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_volSlider) return;
+        int cur = m_volSlider->value();
+        if (cur > 0) {
+            m_lastUnmutedVol = cur;
+            m_volSlider->setValue(0);
+        } else {
+            m_volSlider->setValue(qBound(15, m_lastUnmutedVol, 100));
+        }
+        refreshControlQuickButtons();
+    });
+    cpLay->addLayout(qRow);
+
+    m_ctrlNetCard = new QFrame(m_controlPopup);
+    auto* netRow = new QHBoxLayout(m_ctrlNetCard);
+    netRow->setContentsMargins(10, 7, 8, 7);
     netRow->setSpacing(8);
-    m_netLabel = new QLabel("Network: ...", m_controlPopup);
+    m_netLabel = new QLabel("Network: ...", m_ctrlNetCard);
     m_netLabel->setTextFormat(Qt::PlainText);
-    m_netLabel->setStyleSheet("font-size: 12px; font-weight: 600; background: transparent;");
-    m_wifiBtn = new QPushButton("Wi-Fi...", m_controlPopup);
+    m_wifiBtn = new QPushButton("Wi-Fi", m_ctrlNetCard);
     m_wifiBtn->setCursor(Qt::PointingHandCursor);
     connect(m_wifiBtn, &QPushButton::clicked, this, [this]() {
         if (m_controlPopupOpen) {
@@ -1453,19 +1530,21 @@ void DesktopShell::buildUI() {
     });
     netRow->addWidget(m_netLabel, 1);
     netRow->addWidget(m_wifiBtn);
-    cpLay->addLayout(netRow);
+    cpLay->addWidget(m_ctrlNetCard);
 
     auto addSlider = [&](const QString& title, int minV, QSlider*& sl, QLabel*& val) {
         auto* row = new QHBoxLayout();
+        row->setSpacing(8);
         auto* lbl = new QLabel(title, m_controlPopup);
-        lbl->setFixedWidth(72);
-        lbl->setStyleSheet("font-size: 11px; background: transparent;");
+        lbl->setFixedWidth(68);
+        lbl->setStyleSheet("font-size: 11px; font-weight: 500; background: transparent;");
         sl = new QSlider(Qt::Horizontal, m_controlPopup);
+        sl->setCursor(Qt::PointingHandCursor);
         sl->setRange(minV, 100);
         val = new QLabel("--%", m_controlPopup);
         val->setFixedWidth(36);
         val->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        val->setStyleSheet("font-size: 11px; background: transparent;");
+        val->setStyleSheet("font-size: 11px; font-weight: 600; background: transparent;");
         row->addWidget(lbl);
         row->addWidget(sl, 1);
         row->addWidget(val);
@@ -1490,6 +1569,8 @@ void DesktopShell::buildUI() {
 
     connect(m_volSlider, &QSlider::valueChanged, this, [this, volDeb](int v) {
         m_volVal->setText(QString::number(v) + "%");
+        if (v > 0) m_lastUnmutedVol = v;
+        refreshControlQuickButtons();
         volDeb->start();
     });
     connect(m_briSlider, &QSlider::valueChanged, this, [this, briDeb](int v) {
@@ -1609,20 +1690,20 @@ void DesktopShell::buildUI() {
 void DesktopShell::applyThemeAll(bool save) {
     if (m_desktop) m_desktop->setTargetIntervalMs(m_theme.frameIntervalMs());
 
-    QString cursorKey = QString("%1|%2|%3|%4|%5|%6")
-        .arg(m_theme.customCursor ? 1 : 0).arg(m_theme.darkMode ? 1 : 0)
-        .arg(m_theme.cursorStyle).arg(m_theme.cursorSize)
-        .arg(m_theme.cursorColorMode, m_theme.effectiveAccent());
-    if (cursorKey != m_lastCursorKey) {
-        m_lastCursorKey = cursorKey;
+    CursorState nextCursor{
+        m_theme.customCursor, m_theme.darkMode, m_theme.cursorSize,
+        m_theme.cursorStyle, m_theme.cursorColorMode, m_theme.effectiveAccent(), true
+    };
+    if (!(nextCursor == m_cursorState)) {
+        m_cursorState = nextCursor;
         applyCustomCursor(m_theme.customCursor);
     }
 
     rebuildBackdrops(true);
 
-    QString fontKey = QString("%1|%2").arg(m_theme.fontFamily, m_theme.customFontPath);
-    if (fontKey != m_lastFontKey) {
-        m_lastFontKey = fontKey;
+    FontState nextFont{m_theme.fontFamily, m_theme.customFontPath, true};
+    if (!(nextFont == m_fontState)) {
+        m_fontState = nextFont;
         if (!m_theme.customFontPath.isEmpty() && QFileInfo::exists(m_theme.customFontPath)) {
             QString loaded = loadCustomFontFile(m_theme.customFontPath);
             if (!loaded.isEmpty() && m_theme.fontFamily.isEmpty()) m_theme.fontFamily = loaded;
@@ -1633,11 +1714,11 @@ void DesktopShell::applyThemeAll(bool save) {
         for (auto* icon : m_desktopIcons) icon->update();
     }
 
-    QString appStyleKey = QString("%1|%2|%3|%4")
-        .arg(m_theme.darkMode ? 1 : 0).arg(m_theme.effectiveAccent(), m_theme.fontFamily)
-        .arg(m_theme.sandboxMode ? 1 : 0);
-    if (appStyleKey != m_lastAppStyleKey) {
-        m_lastAppStyleKey = appStyleKey;
+    AppPaletteState nextAppPal{
+        m_theme.darkMode, m_theme.sandboxMode, m_theme.effectiveAccent(), m_theme.fontFamily, true
+    };
+    if (!(nextAppPal == m_appPaletteState)) {
+        m_appPaletteState = nextAppPal;
         QPalette pal;
         if (m_theme.darkMode) {
             pal.setColor(QPalette::Window, QColor("#18181d"));
@@ -1664,27 +1745,26 @@ void DesktopShell::applyThemeAll(bool save) {
         qApp->setStyleSheet(buildGlobalDialogStyle(m_theme));
     }
 
-    QString iconLayoutKey = QString("%1|%2|%3|%4|%5")
-        .arg(m_theme.desktopScale, 0, 'f', 2).arg(m_theme.iconSize)
-        .arg(m_theme.showDesktopIcons ? 1 : 0).arg(m_theme.darkMode ? 1 : 0)
-        .arg(m_theme.effectiveAccent());
+    IconLayoutState nextIcons{
+        qRound(m_theme.desktopScale * 100.0), m_theme.iconSize,
+        m_theme.showDesktopIcons, m_theme.darkMode, m_theme.effectiveAccent(), true
+    };
     if (m_watchedDesktopDir != activeDesktopDir()) {
-        m_lastIconLayoutKey = iconLayoutKey;
+        m_iconLayoutState = nextIcons;
         syncDesktopWatcher();
         rebuildDesktopIcons();
-    } else if (iconLayoutKey != m_lastIconLayoutKey) {
-        m_lastIconLayoutKey = iconLayoutKey;
+    } else if (!(nextIcons == m_iconLayoutState)) {
+        m_iconLayoutState = nextIcons;
         layoutDesktopIcons();
     }
 
-    QString chromeKey = QString("%1|%2|%3|%4|%5|%6|%7|%8")
-        .arg(m_theme.darkMode ? 1 : 0).arg(m_theme.glassEnabled ? 1 : 0)
-        .arg(m_theme.hibernateMode ? 1 : 0).arg(m_theme.effectiveAccent())
-        .arg(m_theme.cornerRadius).arg(m_theme.taskbarHeight)
-        .arg(m_theme.taskbarOpacity).arg(m_theme.desktopScale, 0, 'f', 2);
-
-    if (chromeKey != m_lastChromeKey) {
-        m_lastChromeKey = chromeKey;
+    ChromeState nextChrome{
+        m_theme.darkMode, m_theme.glassEnabled, m_theme.hibernateMode,
+        m_theme.cornerRadius, m_theme.taskbarHeight, m_theme.taskbarOpacity,
+        qRound(m_theme.desktopScale * 100.0), m_theme.effectiveAccent(), true
+    };
+    if (!(nextChrome == m_chromeState)) {
+        m_chromeState = nextChrome;
 
         bool useGlass = m_theme.glassEnabled && !m_theme.hibernateMode;
         QString popupBg = m_theme.darkMode ? "rgba(20,21,27,242)" : "rgba(255,255,255,248)";
@@ -1738,26 +1818,20 @@ void DesktopShell::applyThemeAll(bool save) {
         if (useGlass) {
             m_taskbar->setGlassAppearance(
                 true, m_theme.darkMode, 0,
-                m_theme.darkMode ? QColor("#16171c") : QColor("#f4f4f6"),
+                m_theme.taskbarTintColor(),
                 Qt::transparent, false, m_theme.taskbarTintColor().alpha());
-        } else if (m_theme.darkMode) {
-            m_taskbar->setSolidBar(QColor("#16171c"), QColor("#2a2c36"));
         } else {
-            m_taskbar->setSolidBar(QColor("#f4f4f6"), QColor("#d4d4dc"));
+            m_taskbar->setSolidBar(
+                m_theme.taskbarTintColor(),
+                m_theme.darkMode ? QColor(255, 255, 255, 24) : QColor(24, 24, 27, 26));
         }
 
-        int logoPx = m_theme.scaled(22);
+        int logoPx = m_theme.scaled(20);
         QString logo = resolveDefaultLogo();
-        m_startBtn->setIcon(!logo.isEmpty() ? QIcon(logo) : QIcon(OSIcons::tosLogoPixmap(logoPx, true)));
+        m_startBtn->setIcon(!logo.isEmpty() ? QIcon(logo) : QIcon(OSIcons::tosLogoPixmap(logoPx, false)));
         m_startBtn->setIconSize(QSize(logoPx, logoPx));
         m_startBtn->setText(" T OS");
-        m_startBtn->setStyleSheet(QString(
-            "QPushButton { background: %1; color: %2; font-weight: 700; border: none; "
-            "border-radius: 8px; padding: %3px %4px %3px %5px; font-size: %6px; letter-spacing: 0.4px; }"
-            "QPushButton:hover { background: %7; }")
-            .arg(m_theme.effectiveAccent(), m_theme.accentButtonText())
-            .arg(m_theme.scaled(4)).arg(m_theme.scaled(12)).arg(m_theme.scaled(8)).arg(m_theme.scaledFont(12))
-            .arg(m_theme.accentHoverHex()));
+        refreshStartButtonStyle();
 
         m_hibBadge->setVisible(m_theme.hibernateMode);
         m_hibBadge->setStyleSheet(QString(
@@ -1776,22 +1850,24 @@ void DesktopShell::applyThemeAll(bool save) {
         m_clockLabel->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 500; background: transparent;")
             .arg(m_theme.textPrimary()).arg(m_theme.scaledFont(11)));
 
-        m_controlPopup->setFixedSize(m_theme.scaled(310), m_theme.scaled(152));
-        if (m_wifiBtn) m_wifiBtn->setStyleSheet(OSStyle::btn(m_theme, false, 3, 9, m_theme.scaledFont(10)));
+        m_controlPopup->setFixedSize(m_theme.scaled(324), m_theme.scaled(222));
+        if (m_ctrlHeader) {
+            m_ctrlHeader->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 700; background: transparent;")
+                .arg(m_theme.textPrimary()).arg(m_theme.scaledFont(12)));
+        }
+        if (m_ctrlSettingsBtn) m_ctrlSettingsBtn->setStyleSheet(OSStyle::flatBtn(m_theme, 3, 8, m_theme.scaledFont(10)));
+        if (m_ctrlNetCard) m_ctrlNetCard->setStyleSheet(OSStyle::card(m_theme));
+        if (m_netLabel) {
+            m_netLabel->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 600; background: transparent; border: none;")
+                .arg(m_theme.textPrimary()).arg(m_theme.scaledFont(11)));
+        }
+        if (m_wifiBtn) m_wifiBtn->setStyleSheet(OSStyle::btn(m_theme, false, 4, 10, m_theme.scaledFont(10)));
         m_controlPopup->setGlassAppearance(
             useGlass, m_theme.darkMode, m_theme.cornerRadius,
-            QColor(m_theme.darkMode ? "#18181d" : "#ffffff"),
-            QColor(m_theme.darkMode ? "#2e2e38" : "#d4d4dc"));
-        m_controlPopup->setStyleSheet(QString(
-            "QLabel { color: %1; background: transparent; }"
-            "QSlider::groove:horizontal { height: 6px; background: %2; border-radius: 3px; }"
-            "QSlider::sub-page:horizontal { background: %3; border-radius: 3px; }"
-            "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -4px 0; "
-            "border-radius: 7px; background: %3; border: 2px solid %4; }")
-            .arg(m_theme.textPrimary(),
-                 m_theme.darkMode ? "#3f3f46" : "#d4d4d8",
-                 m_theme.effectiveAccent(),
-                 m_theme.darkMode ? "#18181d" : "#ffffff"));
+            QColor(m_theme.darkMode ? "#181920" : "#ffffff"),
+            QColor(m_theme.darkMode ? "#2e303c" : "#d4d4dc"));
+        m_controlPopup->setStyleSheet(QString("QLabel { color: %1; background: transparent; } ").arg(m_theme.textPrimary()) + OSStyle::slider(m_theme));
+        refreshControlQuickButtons();
 
         int rad = qBound(0, m_theme.cornerRadius, 20);
         int innerRad = qMax(0, rad - 1);
@@ -1868,7 +1944,7 @@ void DesktopShell::applyThemeAll(bool save) {
             rebuildKickoffGrid(m_startSearch ? m_startSearch->text() : "");
         }
         updateRecordButtonStyle();
-        m_lastBatteryKey.clear();
+        m_batteryState = {};
     }
 
     updatePerfHud();
@@ -2252,6 +2328,23 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
     wireWindow(win);
 }
 
+void DesktopShell::refreshStartButtonStyle() {
+    if (!m_startBtn) return;
+    QString bg = m_startMenuOpen
+        ? (m_theme.darkMode ? "rgba(255, 255, 255, 26)" : "rgba(24, 24, 27, 18)")
+        : "transparent";
+    QString bd = m_startMenuOpen
+        ? (m_theme.darkMode ? "rgba(255, 255, 255, 24)" : "rgba(24, 24, 27, 22)")
+        : "transparent";
+    m_startBtn->setStyleSheet(QString(
+        "QPushButton { background: %1; color: %2; font-weight: 600; border: 1px solid %3; "
+        "border-radius: 7px; padding: %4px %5px %4px %6px; font-size: %7px; letter-spacing: 0.3px; }"
+        "QPushButton:hover { background: %8; }")
+        .arg(bg, m_theme.textPrimary(), bd)
+        .arg(m_theme.scaled(4)).arg(m_theme.scaled(10)).arg(m_theme.scaled(7)).arg(m_theme.scaledFont(12))
+        .arg(m_theme.hoverOverlay()));
+}
+
 void DesktopShell::refreshTaskbarStyles() {
     for (OSWindow* w : m_windows) {
         QPushButton* btn = m_taskbarBtns.value(w, nullptr);
@@ -2260,17 +2353,17 @@ void DesktopShell::refreshTaskbarStyles() {
         bool active = (w == m_activeWin) && !w->isMinimized;
         bool minimized = w->isMinimized;
         QString ico = resolveAppIconPath(w->spec.id);
-        QString key = QString("%1|%2|%3|%4|%5|%6")
-            .arg(active ? 1 : 0).arg(minimized ? 1 : 0).arg(m_theme.darkMode ? 1 : 0)
-            .arg(m_theme.effectiveAccent(), ico).arg(m_theme.desktopScale, 0, 'f', 2);
-        if (m_taskbarStyleKey.value(w) == key) continue;
-        m_taskbarStyleKey.insert(w, key);
+        TaskbarBtnState next{active, minimized, m_theme.darkMode, qRound(m_theme.desktopScale * 100.0), m_theme.effectiveAccent(), ico};
+        if (m_taskbarStyleState.contains(w) && m_taskbarStyleState.value(w) == next) continue;
+        m_taskbarStyleState.insert(w, next);
 
         QString bg = active
-            ? (m_theme.darkMode ? "rgba(255, 255, 255, 24)" : "rgba(24, 24, 27, 16)")
+            ? (m_theme.darkMode ? "rgba(255, 255, 255, 26)" : "rgba(24, 24, 27, 16)")
+            : "transparent";
+        QString bd = active
+            ? (m_theme.darkMode ? "rgba(255, 255, 255, 22)" : "rgba(24, 24, 27, 22)")
             : "transparent";
         QString fg = minimized ? m_theme.textSecondary() : m_theme.textPrimary();
-        QString bot = active ? m_theme.effectiveAccent() : "transparent";
 
         int px = m_theme.scaled(18);
         w->setCustomIconPath(ico);
@@ -2284,10 +2377,10 @@ void DesktopShell::refreshTaskbarStyles() {
         }
         btn->setIconSize(QSize(px, px));
         btn->setStyleSheet(QString(
-            "QPushButton { background: %1; color: %2; border: none; border-bottom: 2px solid %3; "
+            "QPushButton { background: %1; color: %2; border: 1px solid %3; "
             "border-radius: 7px; padding: %4px %5px; font-size: %6px; font-weight: %7; }"
             "QPushButton:hover { background: %8; }")
-            .arg(bg, fg, bot)
+            .arg(bg, fg, bd)
             .arg(m_theme.scaled(5)).arg(m_theme.scaled(10)).arg(m_theme.scaledFont(11))
             .arg(active ? "600" : "normal").arg(m_theme.hoverOverlay()));
     }
@@ -2327,12 +2420,12 @@ void DesktopShell::updateBattery() {
     QString col = st.battery_charging
         ? (m_theme.darkMode ? "#10b981" : "#047857")
         : (st.battery_percent <= 15 ? "#dc2626" : m_theme.textPrimary());
-    QString key = QString("%1|%2|%3").arg(text, col).arg(m_theme.scaledFont(11));
-    if (key != m_lastBatteryKey) {
-        m_lastBatteryKey = key;
+    BatteryState next{text, col, m_theme.scaledFont(11)};
+    if (!(next == m_batteryState)) {
+        m_batteryState = next;
         m_batteryLabel->setText(text);
         m_batteryLabel->setStyleSheet(QString("color: %1; font-size: %2px; font-weight: 600; padding: 0 6px; background: transparent;")
-            .arg(col).arg(m_theme.scaledFont(11)));
+            .arg(col).arg(next.fontPx));
     }
     if (!m_batteryLabel->isVisible()) m_batteryLabel->show();
 }

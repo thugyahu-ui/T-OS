@@ -51,6 +51,22 @@
 #include <termios.h>
 #include <unistd.h>
 
+inline QColor termXtermColor(int idx) {
+    static const char* kBase16[16] = {
+        "#1c1c22", "#e06c75", "#57e389", "#e5c07b", "#62a0ea", "#c678dd", "#56b6c2", "#d4d4d8",
+        "#636d83", "#ff7b72", "#7ee787", "#f2cc60", "#79c0ff", "#d2a8ff", "#76e3ea", "#ffffff"
+    };
+    if (idx < 0) return QColor();
+    if (idx < 16) return QColor(kBase16[idx]);
+    if (idx < 232) {
+        int n = idx - 16;
+        auto ch = [](int c) { return c == 0 ? 0 : 55 + c * 40; };
+        return QColor(ch(n / 36), ch((n / 6) % 6), ch(n % 6));
+    }
+    int g = 8 + (idx - 232) * 10;
+    return QColor(g, g, g);
+}
+
 struct TerminalPrefs {
     QString preset = "Fedora Dark";
     QString fontFamily = "DejaVu Sans Mono";
@@ -979,21 +995,7 @@ private:
         }
     }
 
-    static QColor xtermColor(int idx) {
-        static const char* kBase16[16] = {
-            "#1c1c22", "#e06c75", "#57e389", "#e5c07b", "#62a0ea", "#c678dd", "#56b6c2", "#d4d4d8",
-            "#636d83", "#ff7b72", "#7ee787", "#f2cc60", "#79c0ff", "#d2a8ff", "#76e3ea", "#ffffff"
-        };
-        if (idx < 0) return QColor();
-        if (idx < 16) return QColor(kBase16[idx]);
-        if (idx < 232) {
-            int n = idx - 16;
-            auto toVal = [](int c) { return c == 0 ? 0 : 55 + c * 40; };
-            return QColor(toVal(n / 36), toVal((n / 6) % 6), toVal(n % 6));
-        }
-        int gray = 8 + (idx - 232) * 10;
-        return QColor(gray, gray, gray);
-    }
+    static QColor xtermColor(int idx) { return termXtermColor(idx); }
 
     void applySgr(const QVector<int>& codes) {
         if (codes.isEmpty()) {
@@ -1289,6 +1291,7 @@ public:
             pasteSanitized(raw);
         };
         m_console->setUndoRedoEnabled(false);
+        m_console->setMaximumBlockCount(5000);
         m_console->viewport()->setAutoFillBackground(false);
         m_console->installEventFilter(this);
         m_stage->addWidget(m_console);
@@ -1322,7 +1325,7 @@ public:
         bodyRow->addWidget(m_drawer);
 
         m_drawerAnim = new QPropertyAnimation(m_drawer, "maximumWidth", this);
-        m_drawerAnim->setEasingCurve(QEasingCurve::OutQuint);
+        m_drawerAnim->setEasingCurve(QEasingCurve::OutExpo);
         connect(m_drawerAnim, &QPropertyAnimation::finished, this, [this]() {
             if (m_drawerOpen) {
                 int w = targetDrawerWidth();
@@ -2733,24 +2736,7 @@ private:
         m_ansiUnderline = false;
     }
 
-    static QColor xterm256Color(int idx) {
-        static const char* kBase16[16] = {
-            "#1c1c22", "#e06c75", "#57e389", "#e5c07b", "#62a0ea", "#c678dd", "#56b6c2", "#d4d4d8",
-            "#636d83", "#ff7b72", "#7ee787", "#f2cc60", "#79c0ff", "#d2a8ff", "#76e3ea", "#ffffff"
-        };
-        if (idx < 0) return QColor();
-        if (idx < 16) return QColor(kBase16[idx]);
-        if (idx < 232) {
-            int n = idx - 16;
-            int r = (n / 36);
-            int g = (n / 6) % 6;
-            int b = n % 6;
-            auto toVal = [](int c) { return c == 0 ? 0 : 55 + c * 40; };
-            return QColor(toVal(r), toVal(g), toVal(b));
-        }
-        int gray = 8 + (idx - 232) * 10;
-        return QColor(gray, gray, gray);
-    }
+    static QColor xterm256Color(int idx) { return termXtermColor(idx); }
 
     void applyAnsiSgr(const QString& paramsStr) {
         if (paramsStr.isEmpty()) {
@@ -3016,7 +3002,7 @@ private:
             appendStyled(
                 "Built-in commands & shortcuts:\n"
                 "  nano / vim / vi / less / htop / cat   Full PTY support (interactive & TUI)\n"
-                "  neofetch               Display T OS circular wolf logo & system info\n"
+                "  neofetch               System info\n"
                 "  setname <user>@<host>  Rename terminal & neofetch user@host\n"
                 "  run <file>             Run a T OS Lang (.tos) script\n"
                 "  cd / pwd / clear / exit\n"

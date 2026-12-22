@@ -449,4 +449,3 @@ private:
             .arg(totalRemoved));
     }
 };
-

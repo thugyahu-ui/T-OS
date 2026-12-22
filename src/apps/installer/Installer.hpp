@@ -35,16 +35,16 @@
 #include <functional>
 
 struct TAppManifest {
-    QString id;          // e.g. "com.tos.calculator"
-    QString name;        // e.g. "Calculator"
-    QString version;     // e.g. "1.0.0"
-    QString author;      // e.g. "Ohfr"
-    QString category;    // e.g. "Utilities"
-    QString entry;       // e.g. "calc.tos"
-    QString iconCode;    // e.g. "CAL"
-    QString iconColor;   // e.g. "#10b981"
-    QString sha256;      // Integrity hash of all bundled .tos files
-    QString installDir;  // Set when scanned from installed directory
+    QString id;
+    QString name;
+    QString version;
+    QString author;
+    QString category;
+    QString entry;
+    QString iconCode;
+    QString iconColor;
+    QString sha256;      
+    QString installDir;  
     bool verified = false;
 };
 
@@ -62,7 +62,7 @@ public:
     }
 
     static bool scriptIsAppWorthy(const QString& sourceText) {
-        // Must declare a GUI window so raw 1-line console scripts cannot pose as desktop apps
+        
         static QRegularExpression winRe("(^|\\n)\\s*(open\\s+window|window)\\s+", QRegularExpression::CaseInsensitiveOption);
         return winRe.match(sourceText).hasMatch();
     }
@@ -354,10 +354,10 @@ public:
 
 
 struct LinuxAppManifest {
-    QString id;          // e.g. "gimp"
-    QString name;        // e.g. "GIMP"
-    QString version;     // e.g. "3.2.8"
-    QString category;    // e.g. "Multimedia"
+    QString id;
+    QString name;
+    QString version;
+    QString category;
     QString type;        // "appimage" or "deb"
     QString appDir;      // Host path to unpacked app root (squashfs-root or rootfs)
     QString execRel;     // Relative executable inside appDir (e.g. "AppRun" or "usr/bin/gimp")
@@ -941,7 +941,7 @@ public:
         root->setContentsMargins(0, 0, 0, 0);
         root->setSpacing(0);
 
-        // Clean top tab bar
+        
         m_topBar = new QFrame(this);
         auto* tb = new QHBoxLayout(m_topBar);
         tb->setContentsMargins(16, 10, 16, 10);
@@ -1006,30 +1006,13 @@ public:
                 .arg(theme.textSecondary()).arg(theme.scaledFont(11)));
         }
 
-        QString inpStyle = QString(
-            "QLineEdit, QComboBox { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px 9px; font-size: %4px; }"
-            "QLineEdit:focus, QComboBox:focus { border-color: %5; }"
-            "QComboBox QAbstractItemView { background: %6; color: %2; selection-background-color: %5; selection-color: %7; }")
-            .arg(theme.surfaceElevated(), theme.textPrimary(), theme.borderHex())
-            .arg(theme.scaledFont(11))
-            .arg(theme.effectiveAccent(), theme.darkMode ? "#18181b" : "#ffffff", theme.accentButtonText());
+        QString inpStyle = OSStyle::combo(theme, theme.scaledFont(11));
         for (QWidget* w : m_inputs) w->setStyleSheet(inpStyle);
 
-        QString priStyle = QString(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 6px; padding: 7px 14px; font-weight: 600; font-size: %3px; }"
-            "QPushButton:hover { background: %4; }"
-            "QPushButton:disabled { background: %5; color: %6; }")
-            .arg(theme.effectiveAccent(), theme.accentButtonText())
-            .arg(theme.scaledFont(11))
-            .arg(theme.accentHoverHex(), theme.surfaceElevated(), theme.textSecondary());
+        QString priStyle = OSStyle::btn(theme, true, 7, 14, theme.scaledFont(11));
         for (QPushButton* b : m_primaryBtns) b->setStyleSheet(priStyle);
 
-        QString secStyle = QString(
-            "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 7px 12px; font-weight: 500; font-size: %4px; }"
-            "QPushButton:hover { background: %5; border-color: %6; }")
-            .arg(theme.surfaceElevated(), theme.textPrimary(), theme.borderHex())
-            .arg(theme.scaledFont(11))
-            .arg(theme.hoverOverlay(), theme.effectiveAccent());
+        QString secStyle = OSStyle::btn(theme, false, 7, 12, theme.scaledFont(11));
         for (QPushButton* b : m_secBtns) b->setStyleSheet(secStyle);
 
         if (m_pinCheck) {
@@ -1067,7 +1050,7 @@ private:
     QVector<QPushButton*> m_primaryBtns;
     QVector<QPushButton*> m_secBtns;
 
-    // Install tab state
+    
     QString m_selectedPkgPath;
     bool m_selectedIsSo = false;
     bool m_selectedIsAppImage = false;
@@ -1080,7 +1063,7 @@ private:
     QCheckBox* m_pinCheck = nullptr;
     QPushButton* m_installNowBtn = nullptr;
 
-    // Packager tab state
+    
     QLineEdit* m_entryPathEdit = nullptr;
     QLineEdit* m_nameEdit = nullptr;
     QLineEdit* m_idEdit = nullptr;
@@ -1091,11 +1074,11 @@ private:
     QLineEdit* m_colorEdit = nullptr;
     QLabel* m_pkgStatusLbl = nullptr;
 
-    // Installed tab state
+    
     QVBoxLayout* m_installedLayout = nullptr;
     QWidget* m_installedContainer = nullptr;
 
-    // Install to Disk tab state
+    
     QComboBox* m_diskModeCombo = nullptr;
     QComboBox* m_diskTargetCombo = nullptr;
     QLineEdit* m_diskUserEdit = nullptr;
@@ -1145,11 +1128,11 @@ private:
         auto* pickBox = makeBox(lay);
         auto* pl = static_cast<QVBoxLayout*>(pickBox->layout());
 
-        auto* h1 = new QLabel("Install Linux App (.AppImage, .deb), T OS App (.tapp), or Plugin (.so)", pickBox);
+        auto* h1 = new QLabel("Install Package (.AppImage, .deb, .tapp, .so)", pickBox);
         m_primaryLbls.push_back(h1);
         pl->addWidget(h1);
 
-        auto* sub = new QLabel("Linux .AppImage and .deb packages extract strictly inside ~/TOS_Space/Apps/linux/ and run in our pure-C namespace + seccomp container without touching your host OS.", pickBox);
+        auto* sub = new QLabel("AppImage and .deb packages unpack inside ~/TOS_Space/Apps/linux/ and run isolated from the host.", pickBox);
         sub->setWordWrap(true);
         m_mutedLbls.push_back(sub);
         pl->addWidget(sub);
@@ -1182,7 +1165,7 @@ private:
         vrHead->addWidget(m_verifyBadge);
         vl->addLayout(vrHead);
 
-        m_verifyDetails = new QLabel("Select an .AppImage, .deb, .tapp, or .so file above to inspect and install it inside TOS_Space.", verBox);
+        m_verifyDetails = new QLabel("Pick a package file to inspect and install.", verBox);
         m_verifyDetails->setWordWrap(true);
         m_mutedLbls.push_back(m_verifyDetails);
         vl->addWidget(m_verifyDetails);
@@ -1360,14 +1343,14 @@ private:
         m_primaryLbls.push_back(h);
         bl->addWidget(h);
 
-        auto* sub = new QLabel("Step 1: Pick your main .tos script (must declare a GUI window). Step 2: Generate its app.tverify file and compress the whole folder into a portable .tapp package.", box);
+        auto* sub = new QLabel("Select an entry .tos script (with a window declaration) to generate app.tverify and pack into .tapp.", box);
         sub->setWordWrap(true);
         m_mutedLbls.push_back(sub);
         bl->addWidget(sub);
 
         auto* entryRow = new QHBoxLayout();
         m_entryPathEdit = new QLineEdit(box);
-        m_entryPathEdit->setPlaceholderText("Path to calc.tos or main.tos...");
+        m_entryPathEdit->setPlaceholderText("Path to main .tos script");
         m_inputs.push_back(m_entryPathEdit);
         auto* pickTos = new QPushButton("Browse .tos...", box);
         pickTos->setCursor(Qt::PointingHandCursor);
@@ -1405,13 +1388,13 @@ private:
             bl->addLayout(r);
         };
 
-        m_nameEdit = new QLineEdit(box);   m_nameEdit->setPlaceholderText("Calculator");
-        m_idEdit   = new QLineEdit(box);   m_idEdit->setPlaceholderText("com.tos.calculator");
+        m_nameEdit = new QLineEdit(box);   m_nameEdit->setPlaceholderText("App name");
+        m_idEdit   = new QLineEdit(box);   m_idEdit->setPlaceholderText("com.tos.app");
         m_verEdit  = new QLineEdit("1.0.0", box);
-        m_authorEdit = new QLineEdit(qEnvironmentVariable("USER", "T OS Dev"), box);
+        m_authorEdit = new QLineEdit(qEnvironmentVariable("USER", "user"), box);
         m_catCombo = new QComboBox(box);
         m_catCombo->addItems({"Utilities", "Development", "Internet", "Multimedia", "System", "Games", "Office"});
-        m_codeEdit = new QLineEdit(box);   m_codeEdit->setPlaceholderText("CAL (max 4 chars)");
+        m_codeEdit = new QLineEdit(box);   m_codeEdit->setPlaceholderText("APP (max 4 chars)");
         m_colorEdit = new QLineEdit("#10b981", box);
 
         for (QWidget* w : QList<QWidget*>{m_nameEdit, m_idEdit, m_verEdit, m_authorEdit, m_catCombo, m_codeEdit, m_colorEdit}) {
@@ -1693,13 +1676,12 @@ private:
         auto* box = makeBox(lay);
         auto* bl = static_cast<QVBoxLayout*>(box->layout());
 
-        auto* h = new QLabel("Install T OS Permanently to Disk or Partition (UEFI + BIOS GRUB)", box);
+        auto* h = new QLabel("Install T OS to Disk", box);
         m_primaryLbls.push_back(h);
         bl->addWidget(h);
 
         auto* sub = new QLabel(
-            "Installs T OS onto a physical SSD/HDD or QEMU virtual disk with a real GRUB bootloader, "
-            "persistent storage, and your own user account. Dual-boot OS detection is enabled automatically.",
+            "Install T OS onto a disk or partition with GRUB and a local user account.",
             box);
         sub->setWordWrap(true);
         m_mutedLbls.push_back(sub);
@@ -1734,12 +1716,12 @@ private:
         addRow("Target Drive", m_diskTargetCombo, btnRefDisks);
 
         m_diskUserEdit = new QLineEdit("tos", box);
-        m_diskUserEdit->setPlaceholderText("lowercase username (e.g. sachin)");
+        m_diskUserEdit->setPlaceholderText("Username");
         m_diskPassEdit = new QLineEdit("tos", box);
         m_diskPassEdit->setEchoMode(QLineEdit::Password);
         m_diskPassEdit->setPlaceholderText("Login & sudo password");
         m_diskHostEdit = new QLineEdit("tos", box);
-        m_diskHostEdit->setPlaceholderText("Hostname (e.g. tos)");
+        m_diskHostEdit->setPlaceholderText("Hostname");
 
         for (QWidget* w : QList<QWidget*>{m_diskUserEdit, m_diskPassEdit, m_diskHostEdit}) {
             m_inputs.push_back(w);
@@ -1833,8 +1815,7 @@ private:
         if (!avail) {
             m_diskInstallBtn->setEnabled(false);
             m_diskStatusLbl->setText(
-                "Disk installation is disabled in host/Termux app mode for safety. "
-                "Boot from the T OS Live ISO (on a PC or QEMU with a virtual disk) to install T OS to disk.");
+                "Disk install is only enabled when booted from the T OS Live ISO.");
         } else {
             m_diskInstallBtn->setEnabled(m_diskTargetCombo->currentData().toString().startsWith("/dev/"));
             m_diskStatusLbl->setText(mode == "disk"

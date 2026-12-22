@@ -47,6 +47,7 @@ public:
         if (enabled && !m_pacingTimer->isActive()) {
             m_lastTickNs = m_clock.nsecsElapsed();
             m_frameStamps.clear();
+            m_frameStamps.push_back(m_lastTickNs);
             m_pacingTimer->start();
         } else if (!enabled && m_pacingTimer->isActive()) {
             m_pacingTimer->stop();
@@ -57,7 +58,11 @@ public:
         if (m_pacingTimer) m_pacingTimer->setInterval(qBound(4, ms, 250));
     }
 
-    double measuredFps() const { return m_fps; }
+    double measuredFps() const {
+        if (m_fps > 0.5) return m_fps;
+        if (m_pacingTimer && m_pacingTimer->isActive() && m_frameMs > 0.5) return 1000.0 / m_frameMs;
+        return m_fps;
+    }
     double measuredFrameMs() const { return m_frameMs; }
 
     void sampleFrameTick() {

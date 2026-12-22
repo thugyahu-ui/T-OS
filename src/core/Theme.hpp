@@ -172,28 +172,30 @@ struct OSTheme {
     }
 
     QColor taskbarTintColor() const {
-        int a = qBound(45, qRound((taskbarOpacity / 100.0) * 255.0), 255);
-        return darkMode ? QColor(16, 17, 22, a) : QColor(248, 248, 250, a);
+        int a = qBound(0, qRound((taskbarOpacity / 100.0) * 255.0), 255);
+        return darkMode ? QColor(16, 17, 22, a) : QColor(246, 246, 250, a);
     }
 };
 
 namespace OSStyle {
 
-inline QString btn(const OSTheme& t, bool primary = false, int pv = 6, int ph = 12, int fpx = 11) {
+inline QString btn(const OSTheme& t, bool primary = false, int pv = 6, int ph = 13, int fpx = 11) {
     if (primary) {
         return QString(
-            "QPushButton { background: %1; color: %2; border: none; border-radius: 6px; "
+            "QPushButton { background: %1; color: %2; border: none; border-radius: 7px; "
             "padding: %3px %4px; font-size: %5px; font-weight: 600; }"
             "QPushButton:hover { background: %6; }"
+            "QPushButton:pressed { background: %1; }"
             "QPushButton:disabled { opacity: 0.45; }")
             .arg(t.effectiveAccent(), t.accentButtonText())
             .arg(pv).arg(ph).arg(fpx)
             .arg(t.accentHoverHex());
     }
     return QString(
-        "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; "
+        "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 7px; "
         "padding: %4px %5px; font-size: %6px; font-weight: 500; }"
         "QPushButton:hover { border-color: %7; background: %8; }"
+        "QPushButton:pressed { background: %1; }"
         "QPushButton:disabled { opacity: 0.45; }")
         .arg(t.surfaceElevated(), t.textPrimary(), t.borderHex())
         .arg(pv).arg(ph).arg(fpx)
@@ -202,9 +204,10 @@ inline QString btn(const OSTheme& t, bool primary = false, int pv = 6, int ph = 
 
 inline QString flatBtn(const OSTheme& t, int pv = 5, int ph = 10, int fpx = 11) {
     return QString(
-        "QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; "
+        "QPushButton { background: transparent; color: %1; border: none; border-radius: 7px; "
         "padding: %2px %3px; font-size: %4px; font-weight: 500; }"
-        "QPushButton:hover { background: %5; color: %6; }")
+        "QPushButton:hover { background: %5; color: %6; }"
+        "QPushButton:pressed { background: transparent; }")
         .arg(t.textSecondary()).arg(pv).arg(ph).arg(fpx)
         .arg(t.hoverOverlay(), t.textPrimary());
 }
@@ -212,36 +215,54 @@ inline QString flatBtn(const OSTheme& t, int pv = 5, int ph = 10, int fpx = 11) 
 inline QString input(const OSTheme& t, int fpx = 11) {
     return QString(
         "QLineEdit, QSpinBox { background: %1; color: %2; border: 1px solid %3; "
-        "border-radius: 6px; padding: 5px 9px; font-size: %4px; }"
-        "QLineEdit:focus, QSpinBox:focus { border-color: %5; }")
+        "border-radius: 7px; padding: 5px 10px; font-size: %4px; }"
+        "QLineEdit:focus, QSpinBox:focus { border: 1.5px solid %5; }")
         .arg(t.surfaceElevated(), t.textPrimary(), t.borderHex())
         .arg(fpx).arg(t.effectiveAccent());
 }
 
 inline QString combo(const OSTheme& t, int fpx = 11) {
     return QString(
-        "QComboBox, QLineEdit { background: %1; color: %2; border: 1px solid %3; "
-        "border-radius: 6px; padding: 5px 9px; font-size: %4px; }"
+        "QComboBox, QLineEdit, QSpinBox { background: %1; color: %2; border: 1px solid %3; "
+        "border-radius: 7px; padding: 5px 10px; font-size: %4px; }"
+        "QComboBox:hover { border-color: %6; }"
+        "QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border: 1.5px solid %6; }"
+        "QComboBox::drop-down { border: none; width: 20px; }"
         "QComboBox QAbstractItemView { background: %5; color: %2; border: 1px solid %3; "
-        "selection-background-color: %6; selection-color: %7; }")
+        "border-radius: 6px; selection-background-color: %6; selection-color: %7; }")
         .arg(t.surfaceElevated(), t.textPrimary(), t.borderHex())
         .arg(fpx)
         .arg(t.darkMode ? "#18181d" : "#ffffff", t.effectiveAccent(), t.accentButtonText());
 }
 
+inline QString slider(const OSTheme& t) {
+    return QString(
+        "QSlider::groove:horizontal { height: 5px; background: %1; border-radius: 2px; }"
+        "QSlider::sub-page:horizontal { background: %2; border-radius: 2px; }"
+        "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; "
+        "border-radius: 7px; background: %3; border: 2px solid %2; }"
+        "QSlider::handle:horizontal:hover { width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; }")
+        .arg(t.darkMode ? "#32333e" : "#d4d4dc",
+             t.effectiveAccent(),
+             t.darkMode ? "#f4f4f5" : "#ffffff");
+}
+
 inline QString scroll(const OSTheme& t) {
     return QString(
         "QScrollArea { background: transparent; border: none; }"
-        "QScrollBar:vertical { width: 5px; background: transparent; }"
-        "QScrollBar::handle:vertical { background: %1; border-radius: 2px; min-height: 24px; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }")
+        "QScrollBar:vertical { width: 6px; background: transparent; margin: 2px 1px; }"
+        "QScrollBar::handle:vertical { background: %1; border-radius: 3px; min-height: 26px; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+        "QScrollBar:horizontal { height: 6px; background: transparent; margin: 1px 2px; }"
+        "QScrollBar::handle:horizontal { background: %1; border-radius: 3px; min-width: 26px; }"
+        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }")
         .arg(t.borderHex());
 }
 
 inline QString menu(const OSTheme& t) {
     return QString(
-        "QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 4px; }"
-        "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
+        "QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 9px; padding: 4px; }"
+        "QMenu::item { padding: 6px 14px; border-radius: 6px; }"
         "QMenu::item:selected { background: %4; color: %5; }"
         "QMenu::item:disabled { color: %6; }"
         "QMenu::separator { height: 1px; background: %3; margin: 4px 6px; }")
@@ -250,7 +271,7 @@ inline QString menu(const OSTheme& t) {
 }
 
 inline QString card(const OSTheme& t, const QString& borderOverride = "") {
-    return QString("QFrame { background: %1; border: 1px solid %2; border-radius: 8px; }")
+    return QString("QFrame { background: %1; border: 1px solid %2; border-radius: 9px; }")
         .arg(t.surfaceElevated(), borderOverride.isEmpty() ? t.borderHex() : borderOverride);
 }
 
@@ -847,9 +868,8 @@ public:
     std::function<const QPixmap*()> sharedBackdropProvider;
 
     explicit GlassFrame(QWidget* parent = nullptr) : QFrame(parent) {
-        setAttribute(Qt::WA_TranslucentBackground, false);
-        setAttribute(Qt::WA_OpaquePaintEvent, true);
-        setAutoFillBackground(true);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAutoFillBackground(false);
     }
 
     void setSolidBar(const QColor& bg, const QColor& topLine) {
@@ -857,15 +877,19 @@ public:
         m_radius = 0;
         m_drawBorder = false;
         m_solidBar = true;
-        m_solidBg = QColor(bg.red(), bg.green(), bg.blue(), 255);
+        m_solidBg = bg;
         m_topLine = topLine;
 
-        setAttribute(Qt::WA_TranslucentBackground, false);
-        setAttribute(Qt::WA_OpaquePaintEvent, true);
-        setAutoFillBackground(true);
-        QPalette pal = palette();
-        pal.setColor(QPalette::Window, m_solidBg);
-        setPalette(pal);
+        // Respect bg.alpha() so Taskbar Opacity works even with Glass disabled
+        const bool opaque = (m_solidBg.alpha() >= 255);
+        setAttribute(Qt::WA_TranslucentBackground, !opaque);
+        setAttribute(Qt::WA_OpaquePaintEvent, false);
+        setAutoFillBackground(opaque);
+        if (opaque) {
+            QPalette pal = palette();
+            pal.setColor(QPalette::Window, m_solidBg);
+            setPalette(pal);
+        }
         update();
     }
 
@@ -883,7 +907,7 @@ public:
 
         bool opaque = (!m_glass && m_radius == 0 && m_solidBg.alpha() == 255);
         setAttribute(Qt::WA_TranslucentBackground, !opaque);
-        setAttribute(Qt::WA_OpaquePaintEvent, opaque);
+        setAttribute(Qt::WA_OpaquePaintEvent, false);
         setAutoFillBackground(opaque);
         if (opaque) {
             QPalette pal = palette();
@@ -901,7 +925,17 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         if (m_solidBar) {
-            p.fillRect(rect(), m_solidBg);
+            if (m_solidBg.alpha() < 255) {
+                const QPixmap* bg = sharedBackdropProvider ? sharedBackdropProvider() : nullptr;
+                if (bg && !bg->isNull()) {
+                    QRect src = geometry().intersected(bg->rect());
+                    if (!src.isEmpty()) {
+                        QRect dst(src.x() - geometry().x(), src.y() - geometry().y(), src.width(), src.height());
+                        p.drawPixmap(dst, *bg, src);
+                    }
+                }
+            }
+            if (m_solidBg.alpha() > 0) p.fillRect(rect(), m_solidBg);
             if (m_topLine.alpha() > 0) p.fillRect(0, 0, width(), 1, m_topLine);
             return;
         }
@@ -928,8 +962,8 @@ protected:
                 QPixmap snap = backdropProvider(geometry());
                 if (!snap.isNull()) p.drawPixmap(rect(), snap);
             }
-            int a = (m_customTintAlpha >= 0) ? m_customTintAlpha : (m_dark ? 168 : 155);
-            QColor tint = m_dark ? QColor(16, 16, 20, a) : QColor(255, 255, 255, a);
+            int a = (m_customTintAlpha >= 0) ? m_customTintAlpha : (m_dark ? 172 : 162);
+            QColor tint = m_dark ? QColor(16, 17, 22, a) : QColor(255, 255, 255, a);
             p.fillRect(rect(), tint);
         } else {
             p.fillRect(rect(), m_solidBg);
@@ -938,9 +972,9 @@ protected:
         if (rounded) p.setClipping(false);
 
         if (m_drawBorder) {
-            if (m_glass && rounded) {
+            if (rounded) {
                 QRectF inner = r.adjusted(1.0, 1.0, -1.0, -1.0);
-                QColor rim = m_dark ? QColor(255, 255, 255, 26) : QColor(255, 255, 255, 185);
+                QColor rim = m_dark ? QColor(255, 255, 255, m_glass ? 28 : 14) : QColor(255, 255, 255, m_glass ? 190 : 120);
                 p.setPen(QPen(rim, 1.0));
                 p.drawRoundedRect(inner, qMax(0, m_radius - 1), qMax(0, m_radius - 1));
             }
@@ -968,12 +1002,12 @@ public:
 
     explicit ToggleSwitch(bool checked = false, QWidget* parent = nullptr)
         : QWidget(parent), m_checked(checked), m_pos(checked ? 1.0 : 0.0) {
-        setFixedSize(46, 24);
+        setFixedSize(44, 24);
         setCursor(Qt::PointingHandCursor);
 
         m_anim = new QVariantAnimation(this);
-        m_anim->setDuration(110);
-        m_anim->setEasingCurve(QEasingCurve::OutCubic);
+        m_anim->setDuration(145);
+        m_anim->setEasingCurve(QEasingCurve::OutQuint);
         connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant& val) {
             m_pos = val.toReal();
             update();
@@ -1003,10 +1037,26 @@ public:
     }
 
 protected:
+    void enterEvent(QEnterEvent* e) override { m_hovered = true; update(); QWidget::enterEvent(e); }
+    void leaveEvent(QEvent* e) override { m_hovered = false; m_pressed = false; update(); QWidget::leaveEvent(e); }
+
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() == Qt::LeftButton) {
-            setChecked(!m_checked, true);
-            if (onToggled) onToggled(m_checked);
+            m_pressed = true;
+            update();
+            e->accept();
+        }
+    }
+
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (m_pressed && e->button() == Qt::LeftButton) {
+            m_pressed = false;
+            if (rect().contains(e->position().toPoint())) {
+                setChecked(!m_checked, true);
+                if (onToggled) onToggled(m_checked);
+            } else {
+                update();
+            }
             e->accept();
         }
     }
@@ -1015,28 +1065,34 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
 
-        QRectF track(1.0, 1.0, 44.0, 22.0);
-        QColor offBg = m_dark ? QColor("#3a3a44") : QColor("#d4d4d8");
+        QRectF track(1.0, 1.0, 42.0, 22.0);
+        QColor offBg = m_dark ? QColor(m_hovered ? "#444654" : "#363844")
+                              : QColor(m_hovered ? "#c4c6d0" : "#d4d5de");
+        QColor onBg = m_hovered ? m_accent.lighter(108) : m_accent;
         QColor col(
-            qRound(offBg.red() + (m_accent.red() - offBg.red()) * m_pos),
-            qRound(offBg.green() + (m_accent.green() - offBg.green()) * m_pos),
-            qRound(offBg.blue() + (m_accent.blue() - offBg.blue()) * m_pos)
+            qRound(offBg.red() + (onBg.red() - offBg.red()) * m_pos),
+            qRound(offBg.green() + (onBg.green() - offBg.green()) * m_pos),
+            qRound(offBg.blue() + (onBg.blue() - offBg.blue()) * m_pos)
         );
 
-        p.setPen(Qt::NoPen);
+        p.setPen(QPen(m_dark ? QColor(255, 255, 255, 20) : QColor(0, 0, 0, 18), 0.8));
         p.setBrush(col);
         p.drawRoundedRect(track, 11.0, 11.0);
 
-        QRectF knob(4.0 + m_pos * 22.0, 4.0, 16.0, 16.0);
+        qreal kw = m_pressed ? 18.0 : 16.0;
+        qreal kx = 4.0 + m_pos * (36.0 - kw);
+        QRectF knob(kx, 4.0, kw, 16.0);
         QColor knobCol = (m_checked && m_accent.lightness() > 200) ? QColor("#18181b") : QColor("#ffffff");
         p.setBrush(knobCol);
-        p.setPen(QPen(QColor(0, 0, 0, 32), 0.7));
-        p.drawEllipse(knob);
+        p.setPen(QPen(QColor(0, 0, 0, 38), 0.7));
+        p.drawRoundedRect(knob, 8.0, 8.0);
     }
 
 private:
     bool m_checked = false;
     bool m_dark = true;
+    bool m_hovered = false;
+    bool m_pressed = false;
     qreal m_pos = 0.0;
     QColor m_accent = QColor("#3b82f6");
     QVariantAnimation* m_anim = nullptr;
