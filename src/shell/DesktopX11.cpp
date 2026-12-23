@@ -18,6 +18,7 @@ int DesktopShell::ignoreX11FocusError(Display*, XErrorEvent*) { return 0; }
 void DesktopShell::reclaimX11Focus(QWidget* targetWin) {
     if (m_x11Embeds.isEmpty() && !isStandaloneOS()) return;
     if (QApplication::activePopupWidget()) return;
+    if (targetWin && m_taskbar && targetWin->window() == m_taskbar) return;
     QWidget* top = (targetWin && targetWin->window()) ? targetWin->window() : static_cast<QWidget*>(this);
     if (QWidget* modal = QApplication::activeModalWidget(); modal && modal->isVisible()) {
         QWidget* mw = modal->window();

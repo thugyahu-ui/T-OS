@@ -30,22 +30,20 @@ void DesktopShell::showCaptureToast(const QPixmap& thumb, const QString& title, 
 
     int tx = m_desktop->width() - m_shotToast->width() - 14;
     int ty = m_desktop->height() - currentTaskbarH() - m_shotToast->height() - 12;
-    m_shotToast->move(tx, isStandaloneOS() ? ty : (ty + 18));
+    m_shotToast->move(tx, ty + 18);
     m_shotToast->show();
     m_shotToast->raise();
     syncStandaloneWindowLayers(m_activeWin);
     updateEmbeddedX11Masks(false);
 
-    if (!isStandaloneOS()) {
-        auto* anim = new QPropertyAnimation(m_shotToast, "pos", this);
-        anim->setDuration(170);
-        anim->setStartValue(QPoint(tx, ty + 18));
-        anim->setEndValue(QPoint(tx, ty));
-        anim->setEasingCurve(QEasingCurve::OutQuint);
-        connect(anim, &QPropertyAnimation::valueChanged, this, [this]() { scheduleEmbeddedX11Masks(false); });
-        connect(anim, &QPropertyAnimation::finished, this, [this]() { updateEmbeddedX11Masks(false); });
-        anim->start(QAbstractAnimation::DeleteWhenStopped);
-    }
+    auto* anim = new QPropertyAnimation(m_shotToast, "pos", this);
+    anim->setDuration(m_theme.animMs(170));
+    anim->setStartValue(QPoint(tx, ty + 18));
+    anim->setEndValue(QPoint(tx, ty));
+    anim->setEasingCurve(QEasingCurve::OutQuint);
+    connect(anim, &QPropertyAnimation::valueChanged, this, [this]() { scheduleEmbeddedX11Masks(false); });
+    connect(anim, &QPropertyAnimation::finished, this, [this]() { updateEmbeddedX11Masks(false); });
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
 
     if (m_shotToastTimer) m_shotToastTimer->start(3200);
 }
@@ -151,17 +149,16 @@ void DesktopShell::showShareRequestBanner(const QString& host, std::function<voi
 
     m_sharePrompt->adjustSize();
     int tx = (m_desktop->width() - m_sharePrompt->width()) / 2;
-    m_sharePrompt->move(tx, isStandaloneOS() ? 14 : (-m_sharePrompt->height() - 10));
+    m_sharePrompt->move(tx, -m_sharePrompt->height() - 10);
     m_sharePrompt->show();
     m_sharePrompt->raise();
     if (isStandaloneOS()) {
         m_sharePrompt->activateWindow();
         syncStandaloneWindowLayers(m_activeWin);
         reclaimX11Focus(m_sharePrompt);
-    } else {
-        slideWidget(m_sharePrompt, QPoint(tx, -m_sharePrompt->height() - 10), QPoint(tx, 14),
-                    m_theme.animMs(185), QEasingCurve::OutQuint, m_sharePromptAnim);
     }
+    slideWidget(m_sharePrompt, QPoint(tx, -m_sharePrompt->height() - 10), QPoint(tx, 14),
+                m_theme.animMs(185), QEasingCurve::OutQuint, m_sharePromptAnim);
 }
 
 void DesktopShell::setScreenShareOverlayActive(bool active, const QString& host) {

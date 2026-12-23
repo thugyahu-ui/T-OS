@@ -87,6 +87,6 @@ int main(int argc, char* argv[]) {
     app.setApplicationName("T OS");
 
     DesktopShell shell;
-    shell.show();
+    if (!standalone) shell.show();
     return app.exec();
 }

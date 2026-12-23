@@ -478,22 +478,23 @@ void DesktopShell::toggleStartMenu() {
 
     QPoint dst(12, m_desktop->height() - currentTaskbarH() - m_startMenu->height() - 10);
     QPoint src = midClose ? m_startMenu->pos() : QPoint(12, dst.y() + 24);
-    m_startMenu->move(isStandaloneOS() ? dst : src);
+    m_startMenu->move(src);
     m_startMenu->show();
     m_startMenu->raise();
     if (isStandaloneOS()) {
         m_startMenu->activateWindow();
         syncStandaloneWindowLayers(m_activeWin);
         reclaimX11Focus(m_startMenu);
-        m_startSearch->setFocus();
-        m_startMenu->update();
     } else {
         reclaimX11Focus(this);
-        m_startSearch->setFocus();
-        slideWidget(m_startMenu, src, dst, m_theme.animMs(165), QEasingCurve::OutQuint, m_menuAnim, [this]() {
-            if (m_startMenuOpen) m_startMenu->update();
-        });
     }
+    m_startSearch->setFocus();
+    slideWidget(m_startMenu, src, dst, m_theme.animMs(165), QEasingCurve::OutQuint, m_menuAnim, [this]() {
+        if (m_startMenuOpen) {
+            if (isStandaloneOS()) syncStandaloneWindowLayers(m_activeWin);
+            m_startMenu->update();
+        }
+    });
 }
 
 void DesktopShell::closeStartMenu(bool immediate) {
@@ -510,7 +511,7 @@ void DesktopShell::closeStartMenu(bool immediate) {
     if (m_startMenu->graphicsEffect()) m_startMenu->setGraphicsEffect(nullptr);
     closeUserSwitchMenu();
 
-    int ms = (immediate || isStandaloneOS()) ? 0 : m_theme.animMs(130);
+    int ms = immediate ? 0 : m_theme.animMs(130);
     if (!m_startMenu->isVisible() || ms <= 0) {
         if (m_menuAnim) { m_menuAnim->stop(); m_menuAnim->deleteLater(); m_menuAnim = nullptr; }
         m_startMenu->hide();

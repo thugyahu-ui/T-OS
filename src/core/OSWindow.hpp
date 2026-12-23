@@ -300,7 +300,7 @@ public:
     void animateOpen() {
         QRect target = geometry();
         m_prevGeometry = target;
-        if (!parentWidget() || isEmbeddedX11()) return;
+        if (isEmbeddedX11()) return;
         int ms = m_theme.animMs(170);
         if (ms <= 0) return;
 
@@ -393,7 +393,7 @@ public:
         if (onVisibilityChanged) onVisibilityChanged(this, false);
         if (onMinimize) onMinimize(this);
 
-        int ms = (!parentWidget() || isEmbeddedX11()) ? 0 : m_theme.animMs(130);
+        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(130);
         if (ms <= 0) { hide(); return; }
         QPoint p0 = pos();
         runPosAnim(p0, QPoint(p0.x(), p0.y() + 28), ms, QEasingCurve::InCubic, [this, p0]() {
@@ -418,7 +418,7 @@ public:
         if (onVisibilityChanged) onVisibilityChanged(this, true);
         if (onFocus) onFocus(this);
 
-        int ms = (!parentWidget() || isEmbeddedX11()) ? 0 : m_theme.animMs(160);
+        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(160);
         if (ms > 0) runPosAnim(QPoint(target.x(), target.y() + 22), target.topLeft(), ms, QEasingCurve::OutExpo);
     }
 
@@ -446,7 +446,7 @@ public:
         m_closing = true;
         if (onBeforeClose) onBeforeClose();
 
-        int ms = (!parentWidget() || isEmbeddedX11()) ? 0 : m_theme.animMs(105);
+        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(105);
         if (ms <= 0) {
             hide();
             if (onClose) onClose(this);
@@ -645,7 +645,7 @@ private:
     }
 
     void animateToGeometry(const QRect& target, int baseMs) {
-        if (!parentWidget() || isEmbeddedX11() || spec.id == "browser") { setGeometry(target); return; }
+        if (isEmbeddedX11() || spec.id == "browser") { setGeometry(target); return; }
         int ms = m_theme.animMs(baseMs);
         if (ms <= 0) { setGeometry(target); return; }
         runGeometryAnim(geometry(), target, ms, QEasingCurve::OutExpo);

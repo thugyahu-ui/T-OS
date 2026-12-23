@@ -764,10 +764,12 @@ private:
             targetPath = OSPath::sandboxRoot();
         }
 
+        QFileInfo targetInfo(targetPath);
         QDir dir(targetPath);
-        if (!dir.exists() || !dir.isReadable()) {
-            QMessageBox::critical(this, "Access Denied",
-                "Cannot open:\n" + displayPath(targetPath));
+        if (!targetInfo.exists() || !targetInfo.isDir() || !targetInfo.isReadable() || !dir.isReadable()) {
+            m_status->setText("Access denied: " + displayPath(targetPath));
+            QMessageBox::warning(this->window(), "Access Denied",
+                "Cannot open:\n" + displayPath(targetPath) + "\n\nPermission denied.");
             return;
         }
 
@@ -785,11 +787,20 @@ private:
         }
 
         QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot;
-        if (!m_theme.sandboxMode) filters |= QDir::System;
         if (m_showHidden) filters |= QDir::Hidden;
 
-        QStorageInfo storage(m_currentPath);
-        m_cachedFreeStr = storage.isValid() ? (", Free space: " + formatSize(storage.bytesAvailable())) : "";
+        const bool isVirtualFs = m_currentPath == "/sys" || m_currentPath.startsWith("/sys/") ||
+                                 m_currentPath == "/proc" || m_currentPath.startsWith("/proc/") ||
+                                 m_currentPath == "/dev" || m_currentPath.startsWith("/dev/");
+        if (isVirtualFs) {
+            m_cachedFreeStr.clear();
+        } else {
+            QStorageInfo storage(m_currentPath);
+            m_cachedFreeStr = (storage.isValid() && storage.isReady())
+                ? (", Free space: " + formatSize(storage.bytesAvailable()))
+                : "";
+        }
+
         m_rawEntries = dir.entryInfoList(filters, QDir::NoSort);
         updateSidebarActiveStyles();
         populateViews();
@@ -823,19 +834,29 @@ private:
             return asc ? (cmp < 0) : (cmp > 0);
         });
 
+        m_tree->setUpdatesEnabled(false);
+        m_grid->setUpdatesEnabled(false);
+        m_tree->blockSignals(true);
+        m_grid->blockSignals(true);
         m_tree->clear();
         m_grid->clear();
 
-        for (const QFileInfo& info : filtered) {
+        // Cap very large system directories (e.g. /usr/bin, /usr/lib) in icon grid so UI stays instant
+        const int kMaxDisplay = m_gridMode ? 600 : 2500;
+        const int shownCount = qMin(filtered.size(), kMaxDisplay);
+        QList<QTreeWidgetItem*> treeBatch;
+        if (!m_gridMode) treeBatch.reserve(shownCount);
+
+        for (int i = 0; i < shownCount; ++i) {
+            const QFileInfo& info = filtered[i];
             bool isDir = info.isDir();
-            QString ext = info.suffix().toLower();
             QString badge = isDir ? "" : info.suffix().toUpper();
 
             if (!m_gridMode) {
-                auto* item = new QTreeWidgetItem(m_tree);
+                auto* item = new QTreeWidgetItem();
                 item->setIcon(0, folderOrFileIcon(isDir, 18, badge));
                 item->setText(0, info.fileName());
-                item->setText(1, isDir ? "Folder" : (info.suffix().isEmpty() ? "File" : info.suffix().toUpper()));
+                item->setText(1, isDir ? "Folder" : (badge.isEmpty() ? "File" : badge));
                 item->setText(2, isDir ? "--" : formatSize(info.size()));
                 item->setText(3, info.lastModified().toString("yyyy-MM-dd hh:mm"));
                 item->setData(0, Qt::UserRole, info.absoluteFilePath());
@@ -844,16 +865,30 @@ private:
                     f.setBold(true);
                     item->setFont(0, f);
                 }
+                treeBatch.push_back(item);
             } else {
-                auto* git = new QListWidgetItem(folderOrFileIcon(isDir, 52, badge), info.fileName(), m_grid);
+                auto* git = new QListWidgetItem(folderOrFileIcon(isDir, 52, badge), info.fileName());
                 git->setData(Qt::UserRole, info.absoluteFilePath());
                 git->setToolTip(info.fileName() + (isDir ? " (Folder)" : (" · " + formatSize(info.size()))));
                 git->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
                 git->setSizeHint(QSize(92, 88));
+                m_grid->addItem(git);
             }
         }
+        if (!m_gridMode && !treeBatch.isEmpty()) {
+            m_tree->addTopLevelItems(treeBatch);
+        }
+
+        m_tree->blockSignals(false);
+        m_grid->blockSignals(false);
+        m_tree->setUpdatesEnabled(true);
+        m_grid->setUpdatesEnabled(true);
 
         updateSelectionStatus();
+        if (filtered.size() > shownCount) {
+            m_status->setText(QString("Showing %1 of %2 items (use Filter or List View for all)%3")
+                .arg(shownCount).arg(filtered.size()).arg(m_cachedFreeStr));
+        }
     }
 
     void openPath(const QString& target) {

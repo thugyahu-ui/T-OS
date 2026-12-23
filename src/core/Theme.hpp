@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QApplication>
+#include <QBitmap>
 #include <QBoxLayout>
 #include <QClipboard>
 #include <QColor>
@@ -37,6 +38,7 @@
 #include <QFontMetrics>
 #include <QPolygonF>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QString>
@@ -883,9 +885,10 @@ public:
 
         const bool standaloneWin = isWindow() && (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1);
         const bool opaque = standaloneWin || (m_solidBg.alpha() >= 255);
-        setAttribute(Qt::WA_TranslucentBackground, false);
-        setAttribute(Qt::WA_OpaquePaintEvent, opaque);
-        setAutoFillBackground(false);
+        if (testAttribute(Qt::WA_TranslucentBackground)) setAttribute(Qt::WA_TranslucentBackground, false);
+        if (testAttribute(Qt::WA_OpaquePaintEvent) != opaque) setAttribute(Qt::WA_OpaquePaintEvent, opaque);
+        if (autoFillBackground()) setAutoFillBackground(false);
+        updateWindowShapeMask();
         update();
     }
 
@@ -894,22 +897,28 @@ public:
                             bool drawBorder = true, int customTintAlpha = -1) {
         m_glass = glass;
         m_dark = dark;
-        const bool standaloneWin = isWindow() && (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1);
-        m_radius = standaloneWin ? 0 : qMax(0, radius);
+        m_radius = qMax(0, radius);
         m_solidBg = solidBg;
         m_borderCol = borderCol;
         m_drawBorder = drawBorder;
         m_customTintAlpha = customTintAlpha;
         m_solidBar = false;
 
+        const bool standaloneWin = isWindow() && (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1);
         const bool opaque = standaloneWin || (!m_glass && m_radius == 0 && m_solidBg.alpha() == 255);
-        setAttribute(Qt::WA_TranslucentBackground, false);
-        setAttribute(Qt::WA_OpaquePaintEvent, opaque);
-        setAutoFillBackground(false);
+        if (testAttribute(Qt::WA_TranslucentBackground)) setAttribute(Qt::WA_TranslucentBackground, false);
+        if (testAttribute(Qt::WA_OpaquePaintEvent) != opaque) setAttribute(Qt::WA_OpaquePaintEvent, opaque);
+        if (autoFillBackground()) setAutoFillBackground(false);
+        updateWindowShapeMask();
         update();
     }
 
 protected:
+    void resizeEvent(QResizeEvent* e) override {
+        QFrame::resizeEvent(e);
+        updateWindowShapeMask();
+    }
+
     void mousePressEvent(QMouseEvent* e) override { e->accept(); }
     void mouseMoveEvent(QMouseEvent* e) override { e->accept(); }
     void mouseReleaseEvent(QMouseEvent* e) override { e->accept(); }
@@ -986,6 +995,31 @@ private:
     QColor m_solidBg = QColor("#16171c");
     QColor m_borderCol = QColor("#2e2e38");
     QColor m_topLine;
+    QSize m_lastMaskSize;
+    int m_lastMaskRadius = -1;
+
+    void updateWindowShapeMask() {
+        if (!isWindow()) return;
+        const int r = qMax(0, m_radius);
+        const QSize sz = size();
+        if (sz.width() <= 0 || sz.height() <= 0) return;
+        if (sz == m_lastMaskSize && r == m_lastMaskRadius) return;
+        m_lastMaskSize = sz;
+        m_lastMaskRadius = r;
+
+        if (r <= 0) {
+            clearMask();
+            return;
+        }
+        QBitmap bmp(sz);
+        bmp.fill(Qt::color0);
+        QPainter mp(&bmp);
+        mp.setPen(Qt::NoPen);
+        mp.setBrush(Qt::color1);
+        mp.drawRoundedRect(QRect(0, 0, sz.width(), sz.height()), r, r);
+        mp.end();
+        setMask(bmp);
+    }
 };
 
 class ToggleSwitch : public QWidget {

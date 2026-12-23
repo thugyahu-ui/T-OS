@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QApplication>
 #include <QCloseEvent>
 #include <QGuiApplication>
 #include <QHideEvent>
@@ -201,6 +202,20 @@ public:
         for (Window ow : topOverlayWindows()) {
             if (isViewable(ow)) XRaiseWindow(d, ow);
         }
+        // Keep Qt modal dialogs (QMessageBox, QFileDialog, QInputDialog) and active
+        // QMenu/QComboBox popups strictly above all app frames and the taskbar.
+        if (QWidget* modal = QApplication::activeModalWidget()) {
+            if (QWidget* mw = modal->window(); mw && mw->isVisible()) {
+                Window mwid = static_cast<Window>(mw->winId());
+                if (mwid != 0 && isViewable(mwid)) XRaiseWindow(d, mwid);
+            }
+        }
+        if (QWidget* popup = QApplication::activePopupWidget()) {
+            if (QWidget* pw = popup->window(); pw && pw->isVisible()) {
+                Window pwid = static_cast<Window>(pw->winId());
+                if (pwid != 0 && isViewable(pwid)) XRaiseWindow(d, pwid);
+            }
+        }
         XFlush(d);
     }
 
@@ -281,6 +296,10 @@ public:
                 if (owner) {
                     owner->syncHostAndChildGeometry(true);
                 } else {
+                    unsigned int mask = cre.value_mask;
+                    if (cre.window == desktopWindowId()) {
+                        mask &= ~(CWStackMode | CWSibling);
+                    }
                     XWindowChanges wc{};
                     wc.x = cre.x;
                     wc.y = cre.y;
@@ -289,7 +308,15 @@ public:
                     wc.border_width = cre.border_width;
                     wc.sibling = cre.above;
                     wc.stack_mode = cre.detail;
-                    XConfigureWindow(d, cre.window, cre.value_mask, &wc);
+                    if (mask != 0) XConfigureWindow(d, cre.window, mask, &wc);
+                    if ((cre.value_mask & CWStackMode) && appFrameWindows().contains(cre.window)) {
+                        restackStandaloneLayers(cre.window);
+                    } else if ((cre.value_mask & CWStackMode) &&
+                               (cre.window == dockWindowId() ||
+                                popupLayerWindows().contains(cre.window) ||
+                                topOverlayWindows().contains(cre.window))) {
+                        restackStandaloneLayers();
+                    }
                 }
             } else if (ev.type == MapNotify && ev.xmap.window != wmCheckWindow()) {
                 sawMap = true;

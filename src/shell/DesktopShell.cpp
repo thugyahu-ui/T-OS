@@ -166,29 +166,6 @@ DesktopShell::DesktopShell() {
 
     applyThemeAll(false);
 
-    if (isStandaloneOS()) {
-        QTimer::singleShot(0, this, [this]() {
-            if (QScreen* sc = screen() ? screen() : QGuiApplication::primaryScreen()) setGeometry(sc->geometry());
-            X11AppContainer::ensureX11EventMonitor();
-            Window deskId = static_cast<Window>(winId());
-            X11AppContainer::desktopWindowId() = deskId;
-            X11AppContainer::setEwmhWindowType(deskId, "_NET_WM_WINDOW_TYPE_DESKTOP");
-            show();
-            positionTaskbar();
-            if (m_taskbar) {
-                Window dockId = static_cast<Window>(m_taskbar->winId());
-                X11AppContainer::dockWindowId() = dockId;
-                X11AppContainer::setEwmhWindowType(dockId, "_NET_WM_WINDOW_TYPE_DOCK");
-                m_taskbar->show();
-                m_taskbar->update();
-            }
-            syncStandaloneWindowLayers();
-            reclaimX11Focus(this);
-        });
-    } else if (m_savedFullscreen) {
-        QTimer::singleShot(0, this, [this]() { showFullScreen(); });
-    }
-
     auto* clockTimer = new QTimer(this);
     connect(clockTimer, &QTimer::timeout, this, &DesktopShell::updateClock);
     clockTimer->start(1000);
@@ -206,6 +183,20 @@ DesktopShell::DesktopShell() {
         m_loginOverlay->present(m_accounts, m_theme, "", false);
     }
 
+    if (isStandaloneOS()) {
+        X11AppContainer::ensureX11EventMonitor();
+        Window deskId = static_cast<Window>(winId());
+        X11AppContainer::desktopWindowId() = deskId;
+        X11AppContainer::setEwmhWindowType(deskId, "_NET_WM_WINDOW_TYPE_DESKTOP");
+        if (m_taskbar) {
+            Window dockId = static_cast<Window>(m_taskbar->winId());
+            X11AppContainer::dockWindowId() = dockId;
+            X11AppContainer::setEwmhWindowType(dockId, "_NET_WM_WINDOW_TYPE_DOCK");
+        }
+    } else if (m_savedFullscreen) {
+        QTimer::singleShot(0, this, [this]() { showFullScreen(); });
+    }
+
     m_bootScreen = new BootScreen(isStandaloneOS() ? nullptr : static_cast<QWidget*>(this));
     if (isStandaloneOS()) {
         QRect sr = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry() : rect();
@@ -218,6 +209,10 @@ DesktopShell::DesktopShell() {
         if (isStandaloneOS() && m_bootScreen) {
             X11AppContainer::topOverlayWindows().remove(static_cast<Window>(m_bootScreen->winId()));
         }
+        if (isStandaloneOS() && !isVisible()) {
+            if (QScreen* sc = screen() ? screen() : QGuiApplication::primaryScreen()) setGeometry(sc->geometry());
+            show();
+        }
         if (m_loginOverlay && m_loginOverlay->isVisible()) m_loginOverlay->focusInput();
         positionTaskbar();
         if (m_taskbar) {
@@ -225,11 +220,28 @@ DesktopShell::DesktopShell() {
             m_taskbar->update();
         }
         syncStandaloneWindowLayers();
+        if (isStandaloneOS()) reclaimX11Focus(this);
         updateEmbeddedX11Masks(true);
         startX11WindowCatcher();
         runAutostartApps();
     };
     m_bootScreen->start();
+
+    if (isStandaloneOS()) {
+        syncStandaloneWindowLayers();
+        // Map desktop & taskbar behind the already-visible BootScreen so the desktop
+        // never flashes before boot, and is already painted when BootScreen finishes.
+        QTimer::singleShot(120, this, [this]() {
+            if (QScreen* sc = screen() ? screen() : QGuiApplication::primaryScreen()) setGeometry(sc->geometry());
+            show();
+            positionTaskbar();
+            if (m_taskbar) {
+                m_taskbar->show();
+                m_taskbar->update();
+            }
+            syncStandaloneWindowLayers();
+        });
+    }
 }
 
 DesktopShell::~DesktopShell() {
@@ -493,6 +505,7 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
     };
     win->onFocus = [this, embed](OSWindow* w) {
         m_activeWin = w;
+        if (m_windows.removeOne(w)) m_windows.push_back(w);
         if (m_startMenuOpen) closeStartMenu();
         if (m_controlPopupOpen) { m_controlPopupOpen = false; m_controlPopup->hide(); }
         for (OSWindow* item : m_windows) item->setActiveStyle(item == w);
@@ -623,6 +636,7 @@ void DesktopShell::configureStandaloneOverlay(QWidget* w, bool isTopOverlay, boo
 
 void DesktopShell::syncStandaloneWindowLayers(OSWindow* focusWin) {
     if (!isStandaloneOS()) return;
+    QGuiApplication::sync();
     Window focusId = (focusWin && focusWin->isVisible() && !focusWin->isMinimized)
         ? static_cast<Window>(focusWin->winId())
         : 0;
@@ -1456,8 +1470,7 @@ void DesktopShell::buildUI() {
 
     m_taskbar = new GlassFrame(windowHostParent());
     if (isStandaloneOS()) {
-        m_taskbar->setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
-        m_taskbar->setAttribute(Qt::WA_ShowWithoutActivating, true);
+        m_taskbar->setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     }
     m_taskbar->sharedBackdropProvider = [this]() -> const QPixmap* {
         if (m_theme.glassEnabled && !m_theme.hibernateMode && !m_blurredBackdrop.isNull()) return &m_blurredBackdrop;
