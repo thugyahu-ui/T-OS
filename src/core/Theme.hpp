@@ -35,6 +35,7 @@
 #include <QPixmapCache>
 #include <QPointer>
 #include <QPolygonF>
+#include <QPushButton>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QString>
