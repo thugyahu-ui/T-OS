@@ -24,7 +24,7 @@ public:
 
     TaskManagerWidget(OSWindow* win, const OSTheme& theme)
         : QWidget(win->contentWidget()), m_win(win), m_theme(theme) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(12, 10, 12, 10);

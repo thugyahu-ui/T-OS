@@ -38,7 +38,7 @@ public:
 
     ScreenRecorderWidget(OSWindow* win, Hooks hooks)
         : QWidget(win->contentWidget()), m_hooks(std::move(hooks)) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(18, 16, 18, 16);

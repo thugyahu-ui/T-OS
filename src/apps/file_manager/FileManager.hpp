@@ -130,7 +130,7 @@ public:
     FileManagerWidget(OSWindow* win, const OSTheme& theme, const QString& initialDir = "",
                       std::function<QString(const QString&)> iconResolver = nullptr)
         : QWidget(win->contentWidget()), resolveIconPath(std::move(iconResolver)), m_win(win), m_theme(theme) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
         root->setSpacing(0);

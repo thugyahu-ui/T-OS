@@ -77,6 +77,7 @@ void DesktopShell::scheduleEmbeddedX11Masks(bool restack) {
 }
 
 void DesktopShell::updateEmbeddedX11Masks(bool restack) {
+    if (isStandaloneOS()) return;
     if (m_x11Embeds.isEmpty() || !m_desktop) return;
     const QObjectList& kids = m_desktop->children();
 
@@ -150,6 +151,14 @@ void DesktopShell::startX11WindowCatcher() {
 
     X11AppContainer::ensureX11EventMonitor();
     X11AppContainer::onRootMapNotify() = [this]() { pollExternalX11Windows(); };
+    X11AppContainer::onHostButtonPress() = [this](Window hostXid) {
+        for (auto it = m_x11Embeds.begin(); it != m_x11Embeds.end(); ++it) {
+            if (it.value() && it.value()->hostWindowId() == hostXid) {
+                if (OSWindow* w = it.key(); w && !w->isMinimized) w->focusWindow();
+                break;
+            }
+        }
+    };
 
     m_x11CatcherTimer = new QTimer(this);
     connect(m_x11CatcherTimer, &QTimer::timeout, this, &DesktopShell::pollExternalX11Windows);
@@ -200,7 +209,7 @@ OSWindow* DesktopShell::createEmbeddedX11Window(const AppSpec& spec, const AppOv
     if (ov && ov->winWidth >= 320) s.width = ov->winWidth;
     if (ov && ov->winHeight >= 240) s.height = ov->winHeight;
 
-    auto* win = new OSWindow(s, m_theme, m_desktop);
+    auto* win = new OSWindow(s, m_theme, windowHostParent());
     win->setCustomIconPath(resolveAppIconPath(s.id));
     win->sharedBackdropProvider = [this]() -> const QPixmap* { return &m_blurredBackdrop; };
     win->workAreaProvider = [this]() { return desktopWorkArea(); };
@@ -220,8 +229,13 @@ OSWindow* DesktopShell::createEmbeddedX11Window(const AppSpec& spec, const AppOv
             m_x11LastClip.remove(e);
             m_x11LastVisible.remove(e);
             e->syncPosition();
+            if (isStandaloneOS()) {
+                e->setClickToFocusArmed(safeWin != m_activeWin);
+                syncStandaloneWindowLayers(m_activeWin);
+                if (safeWin == m_activeWin) e->focusNativeWindow();
+            }
         }
-        updateEmbeddedX11Masks();
+        if (!isStandaloneOS()) updateEmbeddedX11Masks();
     };
     emb->onNativeFocus = [this, safeWin]() {
         if (safeWin && !safeWin->isMinimized && safeWin != m_activeWin) safeWin->focusWindow();
@@ -394,11 +408,21 @@ void DesktopShell::scanTermuxApps() {
             {
                 QFile df(fi.absoluteFilePath());
                 if (df.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                    QString raw = QString::fromUtf8(df.readAll());
-                    if (raw.contains("\nNoDisplay=true", Qt::CaseInsensitive) ||
-                        raw.contains("\nHidden=true", Qt::CaseInsensitive) ||
-                        raw.contains("\nTerminal=true", Qt::CaseInsensitive)) {
-                        skip = true;
+                    bool inMain = false;
+                    while (!df.atEnd()) {
+                        QString line = QString::fromUtf8(df.readLine()).trimmed();
+                        if (line.isEmpty() || line.startsWith('#')) continue;
+                        if (line.startsWith('[')) {
+                            inMain = (line == "[Desktop Entry]");
+                            continue;
+                        }
+                        if (!inMain) continue;
+                        if (line.compare("NoDisplay=true", Qt::CaseInsensitive) == 0 ||
+                            line.compare("Hidden=true", Qt::CaseInsensitive) == 0 ||
+                            line.compare("Terminal=true", Qt::CaseInsensitive) == 0) {
+                            skip = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -410,7 +434,10 @@ void DesktopShell::scanTermuxApps() {
             QString binTok;
             for (const QString& tok : execLine.split(' ', Qt::SkipEmptyParts)) {
                 if (tok.startsWith('%') || tok.contains('=')) continue;
-                binTok = tok;
+                QString clean = tok;
+                clean.remove('"');
+                if (clean == "env" || clean == "/usr/bin/env") continue;
+                binTok = clean;
                 break;
             }
             binTok.remove('"');
@@ -435,8 +462,21 @@ void DesktopShell::scanTermuxApps() {
             m.type = prefix.isEmpty() ? "system" : "termux";
             m.appDir = QFileInfo(resolved).absolutePath();
             m.execRel = QFileInfo(resolved).fileName();
-            m.iconPath = LinuxAppPackage::findBestIcon(pair.first, iconName);
-            if (m.iconPath.isEmpty() && !iconName.isEmpty() && QFileInfo::exists(iconName)) m.iconPath = iconName;
+            if (!iconName.isEmpty() && QFileInfo::exists(iconName) && QFileInfo(iconName).isFile()) {
+                m.iconPath = iconName;
+            }
+            if (m.iconPath.isEmpty() && !iconName.isEmpty()) {
+                for (const QString& sub : QStringList{
+                        "share/icons/hicolor/scalable/apps", "share/icons/hicolor/128x128/apps",
+                        "share/icons/hicolor/64x64/apps", "share/icons/hicolor/48x48/apps",
+                        "share/pixmaps"}) {
+                    for (const QString& ext : QStringList{".svg", ".png", ".xpm"}) {
+                        QString p = QDir(pair.first).filePath(sub + "/" + iconName + ext);
+                        if (QFileInfo::exists(p) && QFileInfo(p).isFile()) { m.iconPath = p; break; }
+                    }
+                    if (!m.iconPath.isEmpty()) break;
+                }
+            }
             if (m.iconPath.isEmpty() && !iconName.isEmpty()) {
                 for (const QString& ext : QStringList{".png", ".svg", ".xpm"}) {
                     QString p = "/usr/share/pixmaps/" + iconName + ext;

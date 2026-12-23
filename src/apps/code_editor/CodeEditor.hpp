@@ -488,7 +488,7 @@ public:
 
     CodeEditorWidget(OSWindow* win, const OSTheme& theme, const QString& initialFile = "")
         : QWidget(win->contentWidget()), m_win(win), m_theme(theme) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);

@@ -34,6 +34,7 @@
 #include <QPixmap>
 #include <QPixmapCache>
 #include <QPointer>
+#include <QFontMetrics>
 #include <QPolygonF>
 #include <QPushButton>
 #include <QScreen>
@@ -869,7 +870,6 @@ public:
     std::function<const QPixmap*()> sharedBackdropProvider;
 
     explicit GlassFrame(QWidget* parent = nullptr) : QFrame(parent) {
-        setAttribute(Qt::WA_TranslucentBackground, true);
         setAutoFillBackground(false);
     }
 
@@ -881,16 +881,11 @@ public:
         m_solidBg = bg;
         m_topLine = topLine;
 
-        // Respect bg.alpha() so Taskbar Opacity works even with Glass disabled
-        const bool opaque = (m_solidBg.alpha() >= 255);
-        setAttribute(Qt::WA_TranslucentBackground, !opaque);
-        setAttribute(Qt::WA_OpaquePaintEvent, false);
-        setAutoFillBackground(opaque);
-        if (opaque) {
-            QPalette pal = palette();
-            pal.setColor(QPalette::Window, m_solidBg);
-            setPalette(pal);
-        }
+        const bool standaloneWin = isWindow() && (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1);
+        const bool opaque = standaloneWin || (m_solidBg.alpha() >= 255);
+        setAttribute(Qt::WA_TranslucentBackground, false);
+        setAttribute(Qt::WA_OpaquePaintEvent, opaque);
+        setAutoFillBackground(false);
         update();
     }
 
@@ -899,22 +894,18 @@ public:
                             bool drawBorder = true, int customTintAlpha = -1) {
         m_glass = glass;
         m_dark = dark;
-        m_radius = qMax(0, radius);
+        const bool standaloneWin = isWindow() && (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1);
+        m_radius = standaloneWin ? 0 : qMax(0, radius);
         m_solidBg = solidBg;
         m_borderCol = borderCol;
         m_drawBorder = drawBorder;
         m_customTintAlpha = customTintAlpha;
         m_solidBar = false;
 
-        bool opaque = (!m_glass && m_radius == 0 && m_solidBg.alpha() == 255);
-        setAttribute(Qt::WA_TranslucentBackground, !opaque);
-        setAttribute(Qt::WA_OpaquePaintEvent, false);
-        setAutoFillBackground(opaque);
-        if (opaque) {
-            QPalette pal = palette();
-            pal.setColor(QPalette::Window, m_solidBg);
-            setPalette(pal);
-        }
+        const bool opaque = standaloneWin || (!m_glass && m_radius == 0 && m_solidBg.alpha() == 255);
+        setAttribute(Qt::WA_TranslucentBackground, false);
+        setAttribute(Qt::WA_OpaquePaintEvent, opaque);
+        setAutoFillBackground(false);
         update();
     }
 
@@ -1116,7 +1107,7 @@ public:
           m_customColor(std::move(customColor)) {
         setFixedSize(96, 92);
         setCursor(Qt::PointingHandCursor);
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
 
         m_marqueeTimer = new QTimer(this);
         m_marqueeTimer->setInterval(25);
@@ -1891,13 +1882,49 @@ inline QWidget* findMainDesktopWindow(QDialog* exclude = nullptr) {
     return nullptr;
 }
 
+inline void fitMessageBoxGeometry(QMessageBox* mb, int capW, int capH) {
+    if (!mb) return;
+    int textW = qBound(240, capW - 120, 440);
+    auto fitLabel = [&](QLabel* lbl, int maxH) {
+        if (!lbl || lbl->text().isEmpty()) return;
+        lbl->setTextFormat(Qt::PlainText);
+        lbl->setWordWrap(true);
+        lbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::MinimumExpanding);
+        QFontMetrics fm(lbl->font());
+        QRect br = fm.boundingRect(QRect(0, 0, textW, 8000), Qt::TextWordWrap | Qt::AlignLeft, lbl->text());
+        int wantW = qBound(200, br.width() + 18, textW);
+        int wantH = qBound(fm.height() + 8, br.height() + 14, maxH);
+        lbl->setMinimumWidth(wantW);
+        lbl->setMaximumWidth(textW);
+        lbl->setMinimumHeight(wantH);
+        lbl->setMaximumHeight(maxH);
+        lbl->updateGeometry();
+    };
+    if (auto* lbl = mb->findChild<QLabel*>("qt_msgbox_label")) {
+        lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        fitLabel(lbl, qMax(80, capH - 110));
+    }
+    if (auto* info = mb->findChild<QLabel*>("qt_msgbox_informativelabel")) {
+        fitLabel(info, qMax(60, capH - 140));
+    }
+    mb->setMinimumSize(0, 0);
+    mb->setMaximumSize(capW, capH);
+    if (QLayout* lay = mb->layout()) {
+        lay->setSizeConstraint(QLayout::SetDefaultConstraint);
+        lay->invalidate();
+        lay->activate();
+    }
+    QSize sh = mb->sizeHint();
+    mb->resize(qBound(320, sh.width() + 16, capW), qBound(132, sh.height() + 14, capH));
+}
+
 inline void hardenPopupDialog(QDialog* dlg) {
     if (!dlg || dlg->property("tos_hardened").toBool()) return;
     dlg->setProperty("tos_hardened", true);
 
     QRect scr = resolveDialogScreenBounds(dlg);
-    int capW = qBound(260, qMin(500, scr.width() - 48), scr.width());
-    int capH = qBound(140, qMin(300, scr.height() - 64), scr.height());
+    int capW = qBound(320, qMin(560, scr.width() - 48), scr.width());
+    int capH = qBound(160, qMin(420, scr.height() - 64), scr.height());
 
     if (!dlg->windowTitle().isEmpty()) {
         dlg->setWindowTitle(sanitizeSingleLine(dlg->windowTitle(), 64));
@@ -1905,22 +1932,9 @@ inline void hardenPopupDialog(QDialog* dlg) {
 
     if (auto* mb = qobject_cast<QMessageBox*>(dlg)) {
         mb->setTextFormat(Qt::PlainText);
-        mb->setText(clampDialogText(mb->text()));
+        mb->setText(clampDialogText(mb->text(), 480, 12, 56));
         if (!mb->informativeText().isEmpty()) {
-            mb->setInformativeText(clampDialogText(mb->informativeText(), 220, 4, 48));
-        }
-        if (auto* lbl = mb->findChild<QLabel*>("qt_msgbox_label")) {
-            lbl->setTextFormat(Qt::PlainText);
-            lbl->setWordWrap(true);
-            lbl->setMaximumWidth(qMax(160, capW - 108));
-            lbl->setMaximumHeight(qMax(60, capH - 96));
-            lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        }
-        if (auto* info = mb->findChild<QLabel*>("qt_msgbox_informativelabel")) {
-            info->setTextFormat(Qt::PlainText);
-            info->setWordWrap(true);
-            info->setMaximumWidth(qMax(160, capW - 108));
-            info->setMaximumHeight(80);
+            mb->setInformativeText(clampDialogText(mb->informativeText(), 280, 6, 56));
         }
         if (mb->standardButtons() & QMessageBox::No) {
             if (!mb->defaultButton()) mb->setDefaultButton(QMessageBox::No);
@@ -1932,18 +1946,21 @@ inline void hardenPopupDialog(QDialog* dlg) {
         for (auto* btn : mb->findChildren<QPushButton*>()) {
             btn->setCursor(Qt::PointingHandCursor);
         }
-        mb->setMinimumWidth(qMin(300, capW));
-        mb->setMaximumSize(capW, capH);
-        mb->adjustSize();
+        fitMessageBoxGeometry(mb, capW, capH);
     } else if (auto* id = qobject_cast<QInputDialog*>(dlg)) {
         for (auto* lbl : id->findChildren<QLabel*>()) {
             lbl->setTextFormat(Qt::PlainText);
             lbl->setWordWrap(true);
-            lbl->setText(clampDialogText(lbl->text(), 220, 4, 48));
-            lbl->setMaximumWidth(qMax(160, capW - 48));
-            lbl->setMaximumHeight(120);
+            lbl->setText(clampDialogText(lbl->text(), 260, 6, 52));
+            lbl->setMaximumWidth(qMax(200, capW - 48));
+            lbl->setMaximumHeight(160);
         }
+        id->setMinimumSize(0, 0);
         id->setMaximumSize(capW, capH);
+        if (QLayout* lay = id->layout()) {
+            lay->invalidate();
+            lay->activate();
+        }
         id->adjustSize();
     }
 }
@@ -2000,6 +2017,12 @@ protected:
                 QPointer<QDialog> safeDlg(dlg);
                 QTimer::singleShot(0, dlg, [safeDlg]() {
                     if (safeDlg && safeDlg->isVisible()) {
+                        if (auto* mb = qobject_cast<QMessageBox*>(safeDlg.data())) {
+                            QRect scr = resolveDialogScreenBounds(mb);
+                            int capW = qBound(320, qMin(560, scr.width() - 48), scr.width());
+                            int capH = qBound(160, qMin(420, scr.height() - 64), scr.height());
+                            fitMessageBoxGeometry(mb, capW, capH);
+                        }
                         centerAndClampDialog(safeDlg);
                     }
                 });

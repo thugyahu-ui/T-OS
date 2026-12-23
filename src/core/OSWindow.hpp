@@ -136,6 +136,9 @@ public:
 
     OSWindow(const AppSpec& appSpec, const OSTheme& theme, QWidget* parent)
         : GlassFrame(parent), spec(appSpec), m_theme(theme) {
+        if (!parent) {
+            setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
+        }
         setObjectName("OSWindow");
         setMouseTracking(true);
         setMinimumSize(280, 200);
@@ -219,12 +222,12 @@ public:
             }
         };
         m_titleBar->onDragEnd = [this](QPoint gPos) {
-            if (!parentWidget()) return;
-            QPoint lp = parentWidget()->mapFromGlobal(gPos);
+            if (!parentWidget() && !workAreaProvider) return;
+            QPoint lp = parentWidget() ? parentWidget()->mapFromGlobal(gPos) : gPos;
             QRect work = workArea();
-            if (lp.y() <= 6) toggleMaximize();
-            else if (lp.x() <= 14) snapLeft();
-            else if (lp.x() >= work.width() - 14) snapRight();
+            if (lp.y() <= work.top() + 6) toggleMaximize();
+            else if (lp.x() <= work.left() + 14) snapLeft();
+            else if (lp.x() >= work.right() - 14) snapRight();
         };
         m_titleBar->onDoubleClick = [this]() { toggleMaximize(); };
 
@@ -272,7 +275,7 @@ public:
     }
 
     void snapLeft() {
-        if (!parentWidget()) return;
+        if (!parentWidget() && !workAreaProvider) return;
         QRect work = workArea();
         if (!isMaximized) m_prevGeometry = geometry();
         isMaximized = false;
@@ -283,7 +286,7 @@ public:
     }
 
     void snapRight() {
-        if (!parentWidget()) return;
+        if (!parentWidget() && !workAreaProvider) return;
         QRect work = workArea();
         if (!isMaximized) m_prevGeometry = geometry();
         isMaximized = false;
@@ -297,7 +300,7 @@ public:
     void animateOpen() {
         QRect target = geometry();
         m_prevGeometry = target;
-        if (isEmbeddedX11()) return;
+        if (!parentWidget() || isEmbeddedX11()) return;
         int ms = m_theme.animMs(170);
         if (ms <= 0) return;
 
@@ -316,6 +319,7 @@ public:
         isMinimized = false;
         show();
         raise();
+        if (!parentWidget()) activateWindow();
         if (onFocus) onFocus(this);
     }
 
@@ -389,7 +393,7 @@ public:
         if (onVisibilityChanged) onVisibilityChanged(this, false);
         if (onMinimize) onMinimize(this);
 
-        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(130);
+        int ms = (!parentWidget() || isEmbeddedX11()) ? 0 : m_theme.animMs(130);
         if (ms <= 0) { hide(); return; }
         QPoint p0 = pos();
         runPosAnim(p0, QPoint(p0.x(), p0.y() + 28), ms, QEasingCurve::InCubic, [this, p0]() {
@@ -414,13 +418,13 @@ public:
         if (onVisibilityChanged) onVisibilityChanged(this, true);
         if (onFocus) onFocus(this);
 
-        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(160);
+        int ms = (!parentWidget() || isEmbeddedX11()) ? 0 : m_theme.animMs(160);
         if (ms > 0) runPosAnim(QPoint(target.x(), target.y() + 22), target.topLeft(), ms, QEasingCurve::OutExpo);
     }
 
     void toggleMaximize() {
         focusWindow();
-        if (!parentWidget()) return;
+        if (!parentWidget() && !workAreaProvider) return;
         QRect target;
         if (!isMaximized) {
             m_prevGeometry = geometry();
@@ -442,7 +446,7 @@ public:
         m_closing = true;
         if (onBeforeClose) onBeforeClose();
 
-        int ms = isEmbeddedX11() ? 0 : m_theme.animMs(105);
+        int ms = (!parentWidget() || isEmbeddedX11()) ? 0 : m_theme.animMs(105);
         if (ms <= 0) {
             hide();
             if (onClose) onClose(this);
@@ -641,7 +645,7 @@ private:
     }
 
     void animateToGeometry(const QRect& target, int baseMs) {
-        if (isEmbeddedX11() || spec.id == "browser") { setGeometry(target); return; }
+        if (!parentWidget() || isEmbeddedX11() || spec.id == "browser") { setGeometry(target); return; }
         int ms = m_theme.animMs(baseMs);
         if (ms <= 0) { setGeometry(target); return; }
         runGeometryAnim(geometry(), target, ms, QEasingCurve::OutExpo);

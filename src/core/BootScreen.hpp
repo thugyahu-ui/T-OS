@@ -29,7 +29,8 @@ public:
     std::function<void()> onFinished;
 
     explicit BootScreen(QWidget* parent = nullptr) : QWidget(parent) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        if (parent) setAttribute(Qt::WA_TranslucentBackground);
+        else setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
         setFocusPolicy(Qt::StrongFocus);
 
         m_tick = new QTimer(this);
@@ -337,12 +338,14 @@ public:
         m_clockTimer->start(1000);
 
         if (parentWidget()) setGeometry(parentWidget()->rect());
+        else if (QScreen* sc = QGuiApplication::primaryScreen()) setGeometry(sc->geometry());
         if (graphicsEffect()) setGraphicsEffect(nullptr);
         if (m_card->graphicsEffect()) m_card->setGraphicsEffect(nullptr);
         show();
         raise();
+        if (!parentWidget()) activateWindow();
 
-        int ms = animateEntrance ? m_theme.animMs(200) : 0;
+        int ms = (animateEntrance && parentWidget()) ? m_theme.animMs(200) : 0;
         if (ms > 0) {
             auto* eff = new QGraphicsOpacityEffect(this);
             eff->setOpacity(0.0);

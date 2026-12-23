@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QInputDialog>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -71,9 +72,10 @@ public:
         QCryptographicHash hash(QCryptographicHash::Sha256);
         for (auto it = files.constBegin(); it != files.constEnd(); ++it) {
             hash.addData(it.key().toUtf8());
-            hash.addData("\0", 1);
+            const QByteArray nul(1, '\0');
+            hash.addData(nul);
             hash.addData(it.value());
-            hash.addData("\0", 1);
+            hash.addData(nul);
         }
         return QString::fromLatin1(hash.result().toHex());
     }
@@ -877,6 +879,106 @@ public:
         return writeManifest(out, err);
     }
 
+    static bool canUseNativeApt(bool sandboxMode) {
+        if (sandboxMode || qEnvironmentVariableIsSet("TERMUX_VERSION")) return false;
+        return !QStandardPaths::findExecutable("apt-get").isEmpty()
+            && !QStandardPaths::findExecutable("dpkg-deb").isEmpty()
+            && !QStandardPaths::findExecutable("sudo").isEmpty();
+    }
+
+    static bool sudoNeedsPassword() {
+        QProcess p;
+        p.start("sudo", {"-n", "true"});
+        return !(p.waitForFinished(3000) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0);
+    }
+
+    static bool installDebNative(const QString& debPath, const QString& sudoPassword,
+                                 QString& pkgNameOut, QString& desktopIdOut, QString* err = nullptr) {
+        QFileInfo srcInfo(debPath);
+        if (!srcInfo.exists() || !srcInfo.isFile()) {
+            if (err) *err = ".deb package file does not exist.";
+            return false;
+        }
+
+        auto queryField = [&](const QString& field) -> QString {
+            QProcess p;
+            p.start("dpkg-deb", {"-f", debPath, field});
+            if (p.waitForFinished(5000)) return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+            return {};
+        };
+
+        pkgNameOut = queryField("Package");
+        if (pkgNameOut.isEmpty()) pkgNameOut = srcInfo.completeBaseName();
+
+        desktopIdOut.clear();
+        {
+            QProcess lp;
+            lp.start("dpkg-deb", {"-c", debPath});
+            if (lp.waitForFinished(8000)) {
+                for (const QString& line : QString::fromUtf8(lp.readAllStandardOutput()).split('\n')) {
+                    int idx = line.indexOf("usr/share/applications/");
+                    if (idx >= 0 && line.trimmed().endsWith(".desktop")) {
+                        QString fn = QFileInfo(line.mid(idx).trimmed()).completeBaseName();
+                        if (!fn.isEmpty()) { desktopIdOut = fn; break; }
+                    }
+                }
+            }
+        }
+
+        QString tmpDeb = QString("/tmp/tos_pkg_%1.deb").arg(TAppPackage::sanitizeId(pkgNameOut));
+        QFile::remove(tmpDeb);
+        if (!QFile::copy(debPath, tmpDeb)) {
+            if (err) *err = "Could not stage .deb package in /tmp.";
+            return false;
+        }
+        QFile::setPermissions(tmpDeb,
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+            QFileDevice::ReadGroup | QFileDevice::ReadOther);
+
+        auto runSudo = [&](const QStringList& cmdArgs, int timeoutMs, QString& outLog) -> bool {
+            QProcess p;
+            p.setProcessChannelMode(QProcess::MergedChannels);
+            QStringList args;
+            if (!sudoPassword.isEmpty()) args << "-S";
+            else args << "-n";
+            args << "env" << "DEBIAN_FRONTEND=noninteractive";
+            args << cmdArgs;
+            p.start("sudo", args);
+            if (!p.waitForStarted(4000)) {
+                outLog = "Failed to start sudo.";
+                return false;
+            }
+            if (!sudoPassword.isEmpty()) {
+                p.write((sudoPassword + "\n").toUtf8());
+                p.closeWriteChannel();
+            }
+            if (!p.waitForFinished(timeoutMs)) {
+                p.kill();
+                outLog = "Package installation timed out.";
+                return false;
+            }
+            outLog = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+            return (p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0);
+        };
+
+        QString log;
+        bool ok = runSudo({"apt-get", "install", "-y", "--allow-downgrades", tmpDeb}, 180000, log);
+        if (!ok) {
+            QString updLog;
+            runSudo({"apt-get", "update"}, 90000, updLog);
+            ok = runSudo({"apt-get", "install", "-y", "--allow-downgrades", tmpDeb}, 180000, log);
+        }
+        QFile::remove(tmpDeb);
+
+        if (!ok) {
+            QStringList tail = log.split('\n', Qt::SkipEmptyParts);
+            QString summary = tail.size() > 6 ? tail.mid(tail.size() - 6).join("\n") : log;
+            if (err) *err = "APT installation failed:\n" + summary.left(340);
+            return false;
+        }
+        return true;
+    }
+
     static QVector<LinuxAppManifest> scanInstalled(const QString& appsRootDir) {
         QVector<LinuxAppManifest> list;
         QDir linuxRoot(QDir(appsRootDir).filePath("linux"));
@@ -935,7 +1037,7 @@ public:
 
     InstallerWidget(OSWindow* win, Hooks hooks, const QString& initialPackagePath = "")
         : QWidget(win->contentWidget()), m_hooks(std::move(hooks)) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
@@ -1215,14 +1317,20 @@ private:
         if (m_selectedIsDeb) {
             m_selectedValid = fi.exists() && fi.isFile();
             double mb = fi.size() / (1024.0 * 1024.0);
-            m_verifyBadge->setText("DEBIAN .DEB");
+            bool nativeApt = LinuxAppPackage::canUseNativeApt(m_hooks.getTheme().sandboxMode);
+            m_verifyBadge->setText(nativeApt ? "DEBIAN .DEB (APT)" : "DEBIAN .DEB");
             m_verifyBadge->setStyleSheet("background: rgba(14,165,233,45); color: #7dd3fc; border-radius: 4px; padding: 2px 8px; font-size: 10px; font-weight: 700;");
-            m_verifyDetails->setText(QString(
-                "Rootless Debian Package: %1 (%2 MB)\n"
-                "Install Target: ~/TOS_Space/Apps/linux/ (Unpacked via dpkg-deb -x, No sudo)\n"
-                "App Data: ~/TOS_Space/.appdata/ (Per-App Isolated Home)\n"
-                "Sandbox: Pure-C Namespaces + pivot_root + seccomp-bpf")
-                .arg(fi.fileName()).arg(mb, 0, 'f', 1));
+            m_verifyDetails->setText(nativeApt
+                ? QString(
+                    "Debian Package: %1 (%2 MB)\n"
+                    "Mode: Native APT Install (automatically resolves all dependencies)\n"
+                    "Integration: Registers directly in T OS Launcher & Desktop")
+                    .arg(fi.fileName()).arg(mb, 0, 'f', 1)
+                : QString(
+                    "Rootless Debian Package: %1 (%2 MB)\n"
+                    "Install Target: ~/TOS_Space/Apps/linux/ (Unpacked via dpkg-deb -x)\n"
+                    "Sandbox: Pure-C Namespaces + pivot_root + seccomp-bpf")
+                    .arg(fi.fileName()).arg(mb, 0, 'f', 1));
             m_installNowBtn->setEnabled(m_selectedValid);
             return;
         }
@@ -1262,6 +1370,44 @@ private:
         if (!m_selectedValid || m_selectedPkgPath.isEmpty()) return;
         QString appsDir = m_hooks.getAppsDir();
 
+        if (m_selectedIsDeb && LinuxAppPackage::canUseNativeApt(m_hooks.getTheme().sandboxMode)) {
+            QString sudoPass;
+            if (LinuxAppPackage::sudoNeedsPassword()) {
+                bool okPass = false;
+                sudoPass = QInputDialog::getText(
+                    this, "Administrator Password",
+                    "Enter your password to install this .deb package:",
+                    QLineEdit::Password, "", &okPass);
+                if (!okPass) return;
+            }
+
+            m_installNowBtn->setEnabled(false);
+            m_installNowBtn->setText("Installing...");
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            QApplication::processEvents();
+
+            QString pkgName, desktopId, err;
+            bool ok = LinuxAppPackage::installDebNative(m_selectedPkgPath, sudoPass, pkgName, desktopId, &err);
+
+            QApplication::restoreOverrideCursor();
+            m_installNowBtn->setText("Install Application");
+            m_installNowBtn->setEnabled(true);
+
+            if (!ok) {
+                QMessageBox::critical(this, "Install Failed", err);
+                return;
+            }
+            if (m_pinCheck->isChecked() && m_hooks.setPinnedToDesktop) {
+                QString pinId = "termux:" + (desktopId.isEmpty() ? pkgName : desktopId);
+                m_hooks.setPinnedToDesktop(pinId, true);
+            }
+            if (m_hooks.onAppsChanged) m_hooks.onAppsChanged();
+            QMessageBox::information(this, "Package Installed",
+                pkgName + " was installed with all dependencies and added to T OS Launcher.");
+            refreshInstalledList();
+            return;
+        }
+
         if (m_selectedIsAppImage || m_selectedIsDeb) {
             m_installNowBtn->setEnabled(false);
             m_installNowBtn->setText("Extracting...");
@@ -1288,8 +1434,8 @@ private:
             }
             if (m_hooks.onAppsChanged) m_hooks.onAppsChanged();
             QMessageBox::information(this, "Linux App Installed",
-                installed.name + " was extracted into ~/TOS_Space/Apps/linux/" + installed.id +
-                " and is ready to launch in your sandboxed container.");
+                installed.name + " was installed into ~/TOS_Space/Apps/linux/" + installed.id +
+                " and is ready to launch.");
             refreshInstalledList();
             return;
         }

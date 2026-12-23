@@ -57,6 +57,32 @@ DesktopShell::DesktopShell() {
 
     qApp->installEventFilter(new DialogDragFilter(this));
     auto* focusFilter = new X11FocusReclaimFilter(this);
+    focusFilter->onWidgetClicked = [this](QWidget* clicked) {
+        if (!clicked) return;
+        if (auto* ow = dynamic_cast<OSWindow*>(clicked->window())) {
+            if (m_windows.contains(ow)) {
+                if (m_startMenuOpen) closeStartMenu();
+                if (m_controlPopupOpen) { m_controlPopupOpen = false; m_controlPopup->hide(); }
+                if (ow != m_activeWin) ow->focusWindow();
+            }
+        }
+    };
+    focusFilter->onGlobalKey = [this](QKeyEvent* e) -> bool {
+        if (!isStandaloneOS() || !e) return false;
+        if (QApplication::activeModalWidget()) return false;
+        auto mod = e->modifiers();
+        bool ctrl = mod & Qt::ControlModifier;
+        bool shift = mod & Qt::ShiftModifier;
+        if (ctrl && e->key() == Qt::Key_Space) { toggleStartMenu(); return true; }
+        if (ctrl && shift && e->key() == Qt::Key_S) { takeDesktopScreenshot(); return true; }
+        if (ctrl && shift && e->key() == Qt::Key_A) { startRegionScreenshot(); return true; }
+        if (ctrl && shift && e->key() == Qt::Key_R) { toggleScreenRecording(); return true; }
+        if (e->key() == Qt::Key_Escape) {
+            if (m_startMenuOpen) { closeStartMenu(); return true; }
+            if (m_controlPopupOpen) { m_controlPopupOpen = false; m_controlPopup->hide(); return true; }
+        }
+        return false;
+    };
     focusFilter->onReclaim = [this](QWidget* targetWin) {
         if (!m_x11Embeds.isEmpty() || isStandaloneOS()) reclaimX11Focus(targetWin);
     };
@@ -100,6 +126,18 @@ DesktopShell::DesktopShell() {
         rebuildDesktopIcons();
     });
 
+    m_appsRescanTimer = new QTimer(this);
+    m_appsRescanTimer->setSingleShot(true);
+    m_appsRescanTimer->setInterval(450);
+    connect(m_appsRescanTimer, &QTimer::timeout, this, [this]() {
+        rescanSystemAppsIfChanged(true);
+    });
+    m_appsWatcher = new QFileSystemWatcher(this);
+    connect(m_appsWatcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString&) {
+        if (m_appsRescanTimer) m_appsRescanTimer->start();
+    });
+    syncAppsDirectoryWatcher();
+
     m_accounts.load();
     initUapiChannel();
     loadInstalledApps();
@@ -108,13 +146,14 @@ DesktopShell::DesktopShell() {
     seedDefaultThemePacks();
     buildUI();
 #ifdef CPPOS_HAS_WEBENGINE
-    // Force Qt6 X11 GL backing store init at startup so opening Browser mid-session never blanks the desktop
-    m_webEngineKeepAlive = new QWebEngineView(m_desktop);
-    m_webEngineKeepAlive->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    m_webEngineKeepAlive->setFocusPolicy(Qt::NoFocus);
-    m_webEngineKeepAlive->setGeometry(-10, -10, 1, 1);
-    m_webEngineKeepAlive->lower();
-    m_webEngineKeepAlive->show();
+    if (!isStandaloneOS()) {
+        m_webEngineKeepAlive = new QWebEngineView(m_desktop);
+        m_webEngineKeepAlive->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        m_webEngineKeepAlive->setFocusPolicy(Qt::NoFocus);
+        m_webEngineKeepAlive->setGeometry(-10, -10, 1, 1);
+        m_webEngineKeepAlive->lower();
+        m_webEngineKeepAlive->show();
+    }
 #endif
     loadConfig();
 
@@ -130,12 +169,20 @@ DesktopShell::DesktopShell() {
     if (isStandaloneOS()) {
         QTimer::singleShot(0, this, [this]() {
             if (QScreen* sc = screen() ? screen() : QGuiApplication::primaryScreen()) setGeometry(sc->geometry());
-            show();
-            raise();
-            activateWindow();
-            positionTaskbar();
-            if (m_taskbar) m_taskbar->update();
             X11AppContainer::ensureX11EventMonitor();
+            Window deskId = static_cast<Window>(winId());
+            X11AppContainer::desktopWindowId() = deskId;
+            X11AppContainer::setEwmhWindowType(deskId, "_NET_WM_WINDOW_TYPE_DESKTOP");
+            show();
+            positionTaskbar();
+            if (m_taskbar) {
+                Window dockId = static_cast<Window>(m_taskbar->winId());
+                X11AppContainer::dockWindowId() = dockId;
+                X11AppContainer::setEwmhWindowType(dockId, "_NET_WM_WINDOW_TYPE_DOCK");
+                m_taskbar->show();
+                m_taskbar->update();
+            }
+            syncStandaloneWindowLayers();
             reclaimX11Focus(this);
         });
     } else if (m_savedFullscreen) {
@@ -159,12 +206,25 @@ DesktopShell::DesktopShell() {
         m_loginOverlay->present(m_accounts, m_theme, "", false);
     }
 
-    m_bootScreen = new BootScreen(this);
-    m_bootScreen->setGeometry(rect());
+    m_bootScreen = new BootScreen(isStandaloneOS() ? nullptr : static_cast<QWidget*>(this));
+    if (isStandaloneOS()) {
+        QRect sr = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry() : rect();
+        m_bootScreen->setGeometry(sr);
+        X11AppContainer::topOverlayWindows().insert(static_cast<Window>(m_bootScreen->winId()));
+    } else {
+        m_bootScreen->setGeometry(rect());
+    }
     m_bootScreen->onFinished = [this]() {
+        if (isStandaloneOS() && m_bootScreen) {
+            X11AppContainer::topOverlayWindows().remove(static_cast<Window>(m_bootScreen->winId()));
+        }
         if (m_loginOverlay && m_loginOverlay->isVisible()) m_loginOverlay->focusInput();
         positionTaskbar();
-        if (m_taskbar) m_taskbar->update();
+        if (m_taskbar) {
+            if (isStandaloneOS()) m_taskbar->show();
+            m_taskbar->update();
+        }
+        syncStandaloneWindowLayers();
         updateEmbeddedX11Masks(true);
         startX11WindowCatcher();
         runAutostartApps();
@@ -177,7 +237,30 @@ DesktopShell::~DesktopShell() {
     tos_ipc_close(&m_uapiIpc, 1);
     stopScreenRecording(false);
     saveConfigNow();
+    if (isStandaloneOS()) {
+        const QVector<OSWindow*> wins = m_windows;
+        m_windows.clear();
+        for (OSWindow* w : wins) {
+            if (!w) continue;
+            if (auto* emb = m_x11Embeds.take(w)) emb->stopAttached(true);
+            w->hide();
+            delete w;
+        }
+        for (QWidget* w : QList<QWidget*>{m_taskbar, m_startMenu, m_controlPopup, m_perfHud,
+                                          m_shotToast, m_sharePrompt, m_shareNotif, m_shareBar,
+                                          m_loginOverlay, m_snipOverlay, m_shotFlash}) {
+            if (w && !w->parentWidget()) {
+                w->hide();
+                delete w;
+            }
+        }
+    }
     tos_unload_plugins(m_plugins, m_pluginCount);
+}
+
+void DesktopShell::closeEvent(QCloseEvent* e) {
+    QMainWindow::closeEvent(e);
+    if (isStandaloneOS()) qApp->quit();
 }
 
 void DesktopShell::showEvent(QShowEvent* e) {
@@ -263,6 +346,9 @@ void DesktopShell::positionTaskbar() {
     int w = qMax(1, m_desktop->width());
     int dh = qMax(h, m_desktop->height());
     m_taskbar->setGeometry(0, dh - h, w, h);
+    if (isStandaloneOS() && !m_taskbar->isVisible()) {
+        m_taskbar->show();
+    }
     m_taskbar->raise();
     if (m_perfHud && m_perfHud->isVisible()) {
         m_perfHud->adjustSize();
@@ -271,6 +357,7 @@ void DesktopShell::positionTaskbar() {
     }
     if (m_startMenu && m_startMenuOpen) m_startMenu->raise();
     if (m_controlPopup && m_controlPopupOpen) m_controlPopup->raise();
+    if (isStandaloneOS()) syncStandaloneWindowLayers(m_activeWin);
 }
 
 PerfSnapshot DesktopShell::capturePerfSnapshot() const {
@@ -386,39 +473,62 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
         };
     }
 
+    if (isStandaloneOS()) {
+        X11AppContainer::appFrameWindows().insert(static_cast<Window>(win->winId()));
+    }
+
     win->onGeometryChanged = [this, embed](OSWindow*) {
         if (embed) {
             embed->syncPosition();
-            updateEmbeddedX11Masks(false);
-        } else {
+            if (!isStandaloneOS()) updateEmbeddedX11Masks(false);
+        } else if (!isStandaloneOS()) {
             scheduleEmbeddedX11Masks(false);
         }
     };
     win->onVisibilityChanged = [this, embed](OSWindow*, bool) {
         if (embed) m_x11LastVisible.remove(embed);
-        updateEmbeddedX11Masks();
+        if (!isStandaloneOS()) updateEmbeddedX11Masks();
+        else syncStandaloneWindowLayers(m_activeWin);
         updatePerfHud();
     };
     win->onFocus = [this, embed](OSWindow* w) {
         m_activeWin = w;
+        if (m_startMenuOpen) closeStartMenu();
+        if (m_controlPopupOpen) { m_controlPopupOpen = false; m_controlPopup->hide(); }
         for (OSWindow* item : m_windows) item->setActiveStyle(item == w);
-        if (m_taskbar) m_taskbar->raise();
+        if (isStandaloneOS()) {
+            for (auto it = m_x11Embeds.begin(); it != m_x11Embeds.end(); ++it) {
+                if (it.value()) it.value()->setClickToFocusArmed(it.key() != w);
+            }
+            syncStandaloneWindowLayers(w);
+        } else {
+            if (m_taskbar) m_taskbar->raise();
+            updateEmbeddedX11Masks();
+        }
         refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
         if (embed) {
             if (embed->isEmbedded()) embed->focusNativeWindow();
         } else {
-            reclaimX11Focus(this);
+            reclaimX11Focus(isStandaloneOS() ? static_cast<QWidget*>(w) : static_cast<QWidget*>(this));
         }
     };
     win->onMinimize = [this, embed](OSWindow* w) {
         if (m_activeWin == w) m_activeWin = nullptr;
+        if (isStandaloneOS() && embed) embed->setClickToFocusArmed(false);
         refreshTaskbarStyles();
-        updateEmbeddedX11Masks();
+        if (isStandaloneOS()) syncStandaloneWindowLayers();
+        else updateEmbeddedX11Masks();
         updatePerfHud();
-        if (embed) reclaimX11Focus(this);
+        if (embed || isStandaloneOS()) reclaimX11Focus(this);
     };
     win->onClose = [this, embed, onLaunchSettled](OSWindow* w) {
+        if (isStandaloneOS()) {
+            Window fid = static_cast<Window>(w->winId());
+            X11AppContainer::appFrameWindows().remove(fid);
+            if (X11AppContainer::fullscreenAppWindowId() == fid) {
+                X11AppContainer::fullscreenAppWindowId() = 0;
+            }
+        }
         if (embed) {
             if (onLaunchSettled) onLaunchSettled();
             Window xid = embed->embeddedWindowId();
@@ -446,7 +556,7 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
         const bool wasBrowser = (w->spec.id == "browser");
         w->hide();
         w->deleteLater();
-        if (wasBrowser) {
+        if (wasBrowser && !isStandaloneOS()) {
             QTimer::singleShot(60, this, [this]() {
                 if (m_desktop) m_desktop->update();
                 if (m_taskbar) m_taskbar->update();
@@ -455,17 +565,27 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
 
         if (m_activeWin) {
             m_activeWin->setActiveStyle(true);
+            if (isStandaloneOS()) {
+                for (auto it = m_x11Embeds.begin(); it != m_x11Embeds.end(); ++it) {
+                    if (it.value()) it.value()->setClickToFocusArmed(it.key() != m_activeWin);
+                }
+                syncStandaloneWindowLayers(m_activeWin);
+            }
             if (auto* emb = m_x11Embeds.value(m_activeWin, nullptr)) {
                 if (emb->isEmbedded()) emb->focusNativeWindow();
+            } else {
+                reclaimX11Focus(isStandaloneOS() ? static_cast<QWidget*>(m_activeWin) : static_cast<QWidget*>(this));
             }
+        } else {
+            if (isStandaloneOS()) syncStandaloneWindowLayers();
+            reclaimX11Focus(this);
         }
         refreshTaskbarStyles();
         positionTaskbar();
         if (m_taskbar) m_taskbar->update();
         if (m_desktop) m_desktop->update();
-        updateEmbeddedX11Masks();
+        if (!isStandaloneOS()) updateEmbeddedX11Masks();
         updatePerfHud();
-        if (!m_activeWin || !m_x11Embeds.contains(m_activeWin)) reclaimX11Focus(this);
     };
 
     m_windows.push_back(win);
@@ -476,11 +596,93 @@ void DesktopShell::wireWindow(OSWindow* win, X11AppContainer* embed, std::functi
         m_taskbar->raise();
         m_taskbar->update();
     }
-    if (embed) updateEmbeddedX11Masks();
+    if (isStandaloneOS()) syncStandaloneWindowLayers(win);
+    else if (embed) updateEmbeddedX11Masks();
 }
 
 bool DesktopShell::isStandaloneOS() {
     return qEnvironmentVariableIntValue("TOS_STANDALONE") == 1;
+}
+
+QWidget* DesktopShell::windowHostParent() const {
+    return isStandaloneOS() ? nullptr : static_cast<QWidget*>(m_desktop);
+}
+
+void DesktopShell::configureStandaloneOverlay(QWidget* w, bool isTopOverlay, bool noFocus) {
+    if (!w || !isStandaloneOS()) return;
+    Qt::WindowFlags fl = Qt::Window | Qt::FramelessWindowHint;
+    if (noFocus) fl |= Qt::WindowDoesNotAcceptFocus;
+    w->setWindowFlags(fl);
+    if (noFocus) w->setAttribute(Qt::WA_ShowWithoutActivating, true);
+    Window xid = static_cast<Window>(w->winId());
+    if (xid != 0) {
+        if (isTopOverlay) X11AppContainer::topOverlayWindows().insert(xid);
+        else X11AppContainer::popupLayerWindows().insert(xid);
+    }
+}
+
+void DesktopShell::syncStandaloneWindowLayers(OSWindow* focusWin) {
+    if (!isStandaloneOS()) return;
+    Window focusId = (focusWin && focusWin->isVisible() && !focusWin->isMinimized)
+        ? static_cast<Window>(focusWin->winId())
+        : 0;
+    X11AppContainer::restackStandaloneLayers(focusId);
+}
+
+void DesktopShell::syncAppsDirectoryWatcher() {
+    if (!m_appsWatcher) return;
+    QStringList dirs;
+    QString prefix = qEnvironmentVariable("PREFIX");
+    if (prefix.isEmpty() && qEnvironmentVariableIsSet("TERMUX_VERSION")) {
+        prefix = "/data/data/com.termux/files/usr";
+    }
+    if (!prefix.isEmpty()) {
+        dirs << QDir(prefix).filePath("share/applications");
+    } else {
+        dirs << "/usr/share/applications"
+             << "/usr/local/share/applications"
+             << QDir::home().filePath(".local/share/applications");
+    }
+    qint64 stamp = 0;
+    for (const QString& d : dirs) {
+        QFileInfo fi(d);
+        if (fi.exists() && fi.isDir()) {
+            if (!m_appsWatcher->directories().contains(d)) m_appsWatcher->addPath(d);
+            stamp ^= fi.lastModified().toMSecsSinceEpoch();
+        }
+    }
+    m_lastAppsDirStamp = stamp;
+}
+
+void DesktopShell::rescanSystemAppsIfChanged(bool force) {
+    QStringList dirs;
+    QString prefix = qEnvironmentVariable("PREFIX");
+    if (prefix.isEmpty() && qEnvironmentVariableIsSet("TERMUX_VERSION")) {
+        prefix = "/data/data/com.termux/files/usr";
+    }
+    if (!prefix.isEmpty()) {
+        dirs << QDir(prefix).filePath("share/applications");
+    } else {
+        dirs << "/usr/share/applications"
+             << "/usr/local/share/applications"
+             << QDir::home().filePath(".local/share/applications");
+    }
+    qint64 stamp = 0;
+    for (const QString& d : dirs) {
+        QFileInfo fi(d);
+        if (fi.exists() && fi.isDir()) {
+            if (m_appsWatcher && !m_appsWatcher->directories().contains(d)) m_appsWatcher->addPath(d);
+            stamp ^= fi.lastModified().toMSecsSinceEpoch();
+            stamp ^= static_cast<qint64>(QDir(d).entryList(QStringList{"*.desktop"}, QDir::Files).size()) * 1315423911LL;
+        }
+    }
+    if (!force && stamp == m_lastAppsDirStamp) return;
+    m_lastAppsDirStamp = stamp;
+    scanTermuxApps();
+    if (m_startMenuOpen) {
+        rebuildKickoffCategories();
+        rebuildKickoffGrid(m_startSearch ? m_startSearch->text() : "");
+    }
 }
 
 void DesktopShell::shutdownTOS() {
@@ -1042,17 +1244,24 @@ void DesktopShell::buildUI() {
     m_wallpaperLabel->setAttribute(Qt::WA_OpaquePaintEvent, true);
     m_wallpaperLabel->lower();
 
-    m_perfHud = new QLabel(m_desktop);
+    m_perfHud = new QLabel(windowHostParent());
     m_perfHud->setAttribute(Qt::WA_TransparentForMouseEvents);
+    if (isStandaloneOS()) {
+        m_perfHud->setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+        m_perfHud->setAttribute(Qt::WA_ShowWithoutActivating, true);
+        X11AppContainer::popupLayerWindows().insert(static_cast<Window>(m_perfHud->winId()));
+    }
     m_perfHud->hide();
 
     m_selBoxOverlay = new SelectionBoxOverlay(m_desktop);
 
-    m_shotFlash = new ScreenshotFlashOverlay(m_desktop);
-    m_shotFlash->onVisibilityChanged = [this](bool) { updateEmbeddedX11Masks(true); };
+    m_shotFlash = new ScreenshotFlashOverlay(windowHostParent());
+    if (isStandaloneOS()) X11AppContainer::topOverlayWindows().insert(static_cast<Window>(m_shotFlash->winId()));
+    m_shotFlash->onVisibilityChanged = [this](bool) { syncStandaloneWindowLayers(m_activeWin); updateEmbeddedX11Masks(true); };
 
-    m_snipOverlay = new RegionSnipOverlay(this);
-    m_snipOverlay->onVisibilityChanged = [this](bool) { updateEmbeddedX11Masks(true); };
+    m_snipOverlay = new RegionSnipOverlay(isStandaloneOS() ? nullptr : static_cast<QWidget*>(this));
+    configureStandaloneOverlay(m_snipOverlay, true, false);
+    m_snipOverlay->onVisibilityChanged = [this](bool) { syncStandaloneWindowLayers(m_activeWin); updateEmbeddedX11Masks(true); };
     m_snipOverlay->onCaptured = [this](const QPixmap& crop, const QPixmap& full, const QRect& rc) {
         QApplication::clipboard()->setPixmap(crop);
         QString dest = QDir(activeDesktopDir()).filePath("snip_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".png");
@@ -1065,7 +1274,8 @@ void DesktopShell::buildUI() {
         }
     };
 
-    m_loginOverlay = new LoginOverlay(this);
+    m_loginOverlay = new LoginOverlay(isStandaloneOS() ? nullptr : static_cast<QWidget*>(this));
+    configureStandaloneOverlay(m_loginOverlay, true, false);
     m_loginOverlay->backdropProvider = [this]() -> const QPixmap* {
         return !m_blurredBackdrop.isNull() ? &m_blurredBackdrop : &m_renderedBackdrop;
     };
@@ -1078,7 +1288,8 @@ void DesktopShell::buildUI() {
     m_loginOverlay->onRestart = [this]() { restartTOS(); };
     m_loginOverlay->onShutdown = [this]() { shutdownTOS(); };
 
-    m_shotToast = new QFrame(m_desktop);
+    m_shotToast = new QFrame(windowHostParent());
+    configureStandaloneOverlay(m_shotToast, false, true);
     m_shotToast->setObjectName("ShotToast");
     m_shotToast->hide();
     auto* stLay = new QHBoxLayout(m_shotToast);
@@ -1116,7 +1327,8 @@ void DesktopShell::buildUI() {
         updateEmbeddedX11Masks(false);
     });
 
-    m_sharePrompt = new QFrame(m_desktop);
+    m_sharePrompt = new QFrame(windowHostParent());
+    configureStandaloneOverlay(m_sharePrompt, false, false);
     m_sharePrompt->setObjectName("SharePrompt");
     m_sharePrompt->setFixedWidth(360);
     m_sharePrompt->hide();
@@ -1153,7 +1365,8 @@ void DesktopShell::buildUI() {
     spBtnRow->addWidget(m_sharePromptAllow);
     spLay->addLayout(spBtnRow);
 
-    m_shareNotif = new QFrame(m_desktop);
+    m_shareNotif = new QFrame(windowHostParent());
+    configureStandaloneOverlay(m_shareNotif, false, true);
     m_shareNotif->setObjectName("ShareNotif");
     m_shareNotif->setFixedSize(244, 174);
     m_shareNotif->hide();
@@ -1195,7 +1408,8 @@ void DesktopShell::buildUI() {
     m_shareNotifImg->setStyleSheet("background: #09090b; border-radius: 6px;");
     snLay->addWidget(m_shareNotifImg, 0, Qt::AlignCenter);
 
-    m_shareBar = new ShareFloatingBar(m_desktop);
+    m_shareBar = new ShareFloatingBar(windowHostParent());
+    configureStandaloneOverlay(m_shareBar, false, true);
     m_shareBar->setObjectName("ShareBar");
     m_shareBar->hide();
     auto* sbLay = new QHBoxLayout(m_shareBar);
@@ -1240,7 +1454,11 @@ void DesktopShell::buildUI() {
     sbLay->addWidget(m_shareBarHideBtn);
     sbLay->addWidget(m_shareBarStopBtn);
 
-    m_taskbar = new GlassFrame(m_desktop);
+    m_taskbar = new GlassFrame(windowHostParent());
+    if (isStandaloneOS()) {
+        m_taskbar->setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+        m_taskbar->setAttribute(Qt::WA_ShowWithoutActivating, true);
+    }
     m_taskbar->sharedBackdropProvider = [this]() -> const QPixmap* {
         if (m_theme.glassEnabled && !m_theme.hibernateMode && !m_blurredBackdrop.isNull()) return &m_blurredBackdrop;
         return &m_renderedBackdrop;
@@ -1301,7 +1519,8 @@ void DesktopShell::buildUI() {
     m_clockLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     tb->addWidget(m_clockLabel);
 
-    m_startMenu = new GlassFrame(m_desktop);
+    m_startMenu = new GlassFrame(windowHostParent());
+    configureStandaloneOverlay(m_startMenu, false, false);
     m_startMenu->sharedBackdropProvider = [this]() -> const QPixmap* { return &m_blurredBackdrop; };
     m_startMenu->hide();
 
@@ -1455,7 +1674,8 @@ void DesktopShell::buildUI() {
     footLay->addWidget(m_quitBtn);
     smRoot->addWidget(m_smFooter);
 
-    m_controlPopup = new GlassFrame(m_desktop);
+    m_controlPopup = new GlassFrame(windowHostParent());
+    configureStandaloneOverlay(m_controlPopup, false, false);
     m_controlPopup->sharedBackdropProvider = [this]() -> const QPixmap* { return &m_blurredBackdrop; };
     m_controlPopup->hide();
 
@@ -1591,6 +1811,10 @@ void DesktopShell::buildUI() {
             m_activeWin->setActiveStyle(false);
             m_activeWin = nullptr;
             refreshTaskbarStyles();
+        }
+        if (isStandaloneOS()) {
+            for (auto* emb : m_x11Embeds) { if (emb) emb->setClickToFocusArmed(true); }
+            syncStandaloneWindowLayers();
         }
         reclaimX11Focus(this);
         setFocus();
@@ -1979,7 +2203,7 @@ AppSpec DesktopShell::findAppSpec(const QString& id) const {
 OSWindow* DesktopShell::spawnScriptWindow(const QString& title, int w, int h, QVBoxLayout*& outLayout,
                                           const QString& badge, const QString& badgeCol) {
     AppSpec spec{"script", sanitizeSingleLine(title, 64), badge, qMax(220, w), qMax(140, h), "T OS Apps", badgeCol};
-    auto* win = new OSWindow(spec, m_theme, m_desktop);
+    auto* win = new OSWindow(spec, m_theme, windowHostParent());
     win->setCustomIconPath(resolveAppIconPath(spec.id));
     win->sharedBackdropProvider = [this]() -> const QPixmap* { return &m_blurredBackdrop; };
     win->workAreaProvider = [this]() { return desktopWorkArea(); };
@@ -2093,7 +2317,7 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
         return;
     }
 
-    auto* win = new OSWindow(spec, m_theme, m_desktop);
+    auto* win = new OSWindow(spec, m_theme, windowHostParent());
     win->setCustomIconPath(resolveAppIconPath(spec.id));
     win->sharedBackdropProvider = [this]() -> const QPixmap* { return &m_blurredBackdrop; };
     win->workAreaProvider = [this]() { return desktopWorkArea(); };
@@ -2145,6 +2369,13 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
                 m_shareNotifImg->setPixmap(frame.scaled(m_shareNotifImg->size(), Qt::KeepAspectRatio, Qt::FastTransformation));
             }
         };
+        QPointer<OSWindow> safeBrWin(win);
+        br->onFullscreenChanged = [this, safeBrWin](bool on) {
+            if (!isStandaloneOS() || !safeBrWin) return;
+            Window wid = static_cast<Window>(safeBrWin->winId());
+            X11AppContainer::fullscreenAppWindowId() = on ? wid : 0;
+            syncStandaloneWindowLayers(safeBrWin);
+        };
         lay->addWidget(br);
         win->onThemeChanged = [br](const OSTheme& t) { br->applyTheme(t); };
     } else if (spec.id == "media_viewer") {
@@ -2190,10 +2421,13 @@ void DesktopShell::launchApp(const AppSpec& spec, const QString& initialFile) {
             [this]() { return m_linuxApps; },
             [this]() { return pluginAppSpecs(); },
             [this](const QString& id) {
-                return id.startsWith("linux:") ? m_pinnedLinuxApps.contains(id) : m_pinnedTApps.contains(id);
+                if (id.startsWith("linux:")) return m_pinnedLinuxApps.contains(id);
+                if (id.startsWith("termux:")) return m_pinnedTermuxApps.contains(id);
+                return m_pinnedTApps.contains(id);
             },
             [this](const QString& id, bool pin) {
-                auto& set = id.startsWith("linux:") ? m_pinnedLinuxApps : m_pinnedTApps;
+                auto& set = id.startsWith("linux:") ? m_pinnedLinuxApps
+                          : (id.startsWith("termux:") ? m_pinnedTermuxApps : m_pinnedTApps);
                 if (pin) set.insert(id); else set.remove(id);
                 scheduleSaveConfig();
             },

@@ -7,6 +7,8 @@
 #include <QEvent>
 #include <QFont>
 #include <QFrame>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -309,7 +311,8 @@ public:
 
     explicit ScreenshotFlashOverlay(QWidget* parent = nullptr) : QWidget(parent) {
         setAttribute(Qt::WA_TransparentForMouseEvents);
-        setAttribute(Qt::WA_TranslucentBackground);
+        if (parent) setAttribute(Qt::WA_TranslucentBackground);
+        else setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowTransparentForInput);
         hide();
     }
 
@@ -381,6 +384,10 @@ protected:
             if (QWidget* p = parentWidget()) {
                 next.setX(qBound(8, next.x(), qMax(8, p->width() - width() - 8)));
                 next.setY(qBound(8, next.y(), qMax(8, p->height() - height() - 8)));
+            } else if (QScreen* sc = QGuiApplication::primaryScreen()) {
+                QRect sr = sc->geometry();
+                next.setX(qBound(sr.left() + 8, next.x(), qMax(sr.left() + 8, sr.right() - width() - 8)));
+                next.setY(qBound(sr.top() + 8, next.y(), qMax(sr.top() + 8, sr.bottom() - height() - 8)));
             }
             move(next);
             e->accept();
@@ -420,18 +427,26 @@ struct AppOverrideConfig {
 class X11FocusReclaimFilter : public QObject {
 public:
     std::function<void(QWidget*)> onReclaim;
+    std::function<void(QWidget*)> onWidgetClicked;
+    std::function<bool(QKeyEvent*)> onGlobalKey;
 
     explicit X11FocusReclaimFilter(QObject* parent = nullptr) : QObject(parent) {}
 
 protected:
     bool eventFilter(QObject* obj, QEvent* ev) override {
+        if (ev->type() == QEvent::KeyPress && onGlobalKey) {
+            if (onGlobalKey(static_cast<QKeyEvent*>(ev))) return true;
+        }
         if (ev->type() != QEvent::MouseButtonPress && ev->type() != QEvent::FocusIn) return false;
         auto* w = qobject_cast<QWidget*>(obj);
-        if (!w || !onReclaim) return false;
+        if (!w) return false;
         for (QWidget* cur = w; cur; cur = cur->parentWidget()) {
             if (dynamic_cast<X11AppContainer*>(cur)) return false;
         }
-        onReclaim(w->window());
+        if (ev->type() == QEvent::MouseButtonPress && onWidgetClicked) {
+            onWidgetClicked(w);
+        }
+        if (onReclaim) onReclaim(w->window());
         return false;
     }
 };

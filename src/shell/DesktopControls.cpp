@@ -350,6 +350,11 @@ void DesktopShell::toggleControlPopup() {
     if (m_controlPopupOpen) {
         m_controlPopupOpen = false;
         if (!m_controlPopup->isVisible()) { updateEmbeddedX11Masks(); return; }
+        if (isStandaloneOS()) {
+            if (m_ctrlAnim) { m_ctrlAnim->stop(); m_ctrlAnim->deleteLater(); m_ctrlAnim = nullptr; }
+            m_controlPopup->hide();
+            return;
+        }
         QPoint cur = m_controlPopup->pos();
         slideWidget(m_controlPopup, cur, QPoint(cur.x(), cur.y() + 14),
                     m_theme.animMs(125), QEasingCurve::InCubic, m_ctrlAnim, [this]() {
@@ -363,10 +368,18 @@ void DesktopShell::toggleControlPopup() {
     m_controlPopupOpen = true;
     QPoint dst(m_desktop->width() - m_controlPopup->width() - 10,
                m_desktop->height() - currentTaskbarH() - m_controlPopup->height() - 10);
+    m_controlPopup->move(isStandaloneOS() ? dst : QPoint(dst.x(), dst.y() + 14));
     m_controlPopup->show();
     m_controlPopup->raise();
-    slideWidget(m_controlPopup, QPoint(dst.x(), dst.y() + 14), dst,
-                m_theme.animMs(160), QEasingCurve::OutExpo, m_ctrlAnim, [this]() {
-        if (m_controlPopupOpen) m_controlPopup->update();
-    });
+    if (isStandaloneOS()) {
+        m_controlPopup->activateWindow();
+        syncStandaloneWindowLayers(m_activeWin);
+        reclaimX11Focus(m_controlPopup);
+        m_controlPopup->update();
+    } else {
+        slideWidget(m_controlPopup, QPoint(dst.x(), dst.y() + 14), dst,
+                    m_theme.animMs(160), QEasingCurve::OutExpo, m_ctrlAnim, [this]() {
+            if (m_controlPopupOpen) m_controlPopup->update();
+        });
+    }
 }

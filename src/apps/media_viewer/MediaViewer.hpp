@@ -100,7 +100,7 @@ class MediaViewerWidget : public QWidget {
 public:
     MediaViewerWidget(OSWindow* win, const OSTheme& theme, const QString& initialFile = "")
         : QWidget(win->contentWidget()), m_win(win), m_theme(theme) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
         m_uiTimer.start();
         m_scrubTimer.start();
 

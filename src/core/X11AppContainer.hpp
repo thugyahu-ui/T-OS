@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QCloseEvent>
+#include <QGuiApplication>
 #include <QHideEvent>
 #include <QLabel>
 #include <QProcess>
@@ -112,6 +113,11 @@ public:
         return cb;
     }
 
+    static std::function<void(Window)>& onHostButtonPress() {
+        static std::function<void(Window)> cb;
+        return cb;
+    }
+
     static Window& wmCheckWindow() {
         static Window win = 0;
         return win;
@@ -122,6 +128,104 @@ public:
         return active;
     }
 
+    static Window& desktopWindowId() {
+        static Window win = 0;
+        return win;
+    }
+
+    static Window& dockWindowId() {
+        static Window win = 0;
+        return win;
+    }
+
+    static Window& fullscreenAppWindowId() {
+        static Window win = 0;
+        return win;
+    }
+
+    static QSet<Window>& appFrameWindows() {
+        static QSet<Window> s;
+        return s;
+    }
+
+    static QSet<Window>& popupLayerWindows() {
+        static QSet<Window> s;
+        return s;
+    }
+
+    static QSet<Window>& topOverlayWindows() {
+        static QSet<Window> s;
+        return s;
+    }
+
+    static void setEwmhWindowType(Window w, const char* typeAtomName) {
+        if (w == 0 || !typeAtomName) return;
+        Display* d = sharedDisplay();
+        if (!d) return;
+        ScopedXErrorIgnore guard;
+        Atom wmType = XInternAtom(d, "_NET_WM_WINDOW_TYPE", False);
+        Atom val = XInternAtom(d, typeAtomName, False);
+        if (wmType != 0 && val != 0) {
+            XChangeProperty(d, w, wmType, XA_ATOM, 32, PropModeReplace,
+                            reinterpret_cast<unsigned char*>(&val), 1);
+            XFlush(d);
+        }
+    }
+
+    static void restackStandaloneLayers(Window raiseAppFrame = 0) {
+        Display* d = wmDisplay();
+        if (!d || !isStandaloneWm()) return;
+        ScopedXErrorIgnore guard;
+
+        auto isViewable = [&](Window w) -> bool {
+            if (w == 0) return false;
+            XWindowAttributes attr{};
+            return XGetWindowAttributes(d, w, &attr) && attr.map_state == IsViewable;
+        };
+
+        if (desktopWindowId() != 0) {
+            XLowerWindow(d, desktopWindowId());
+        }
+        if (raiseAppFrame != 0 && raiseAppFrame != desktopWindowId()) {
+            XRaiseWindow(d, raiseAppFrame);
+        }
+        if (dockWindowId() != 0 && fullscreenAppWindowId() == 0 && isViewable(dockWindowId())) {
+            XRaiseWindow(d, dockWindowId());
+        }
+        if (fullscreenAppWindowId() != 0 && isViewable(fullscreenAppWindowId())) {
+            XRaiseWindow(d, fullscreenAppWindowId());
+        }
+        for (Window pw : popupLayerWindows()) {
+            if (isViewable(pw)) XRaiseWindow(d, pw);
+        }
+        for (Window ow : topOverlayWindows()) {
+            if (isViewable(ow)) XRaiseWindow(d, ow);
+        }
+        XFlush(d);
+    }
+
+    void setClickToFocusArmed(bool armed) {
+        if (!isStandaloneWm()) return;
+        Window host = hostWindowId();
+        if (host == 0) return;
+        Display* d = wmDisplay();
+        if (!d) return;
+        ScopedXErrorIgnore guard;
+        if (armed && !m_clickGrabArmed) {
+            XGrabButton(d, Button1, AnyModifier, host, False, ButtonPressMask,
+                        GrabModeSync, GrabModeAsync, 0, 0);
+            XGrabButton(d, Button3, AnyModifier, host, False, ButtonPressMask,
+                        GrabModeSync, GrabModeAsync, 0, 0);
+            XFlush(d);
+            m_clickGrabArmed = true;
+        } else if (!armed && m_clickGrabArmed) {
+            XUngrabButton(d, Button1, AnyModifier, host);
+            XUngrabButton(d, Button3, AnyModifier, host);
+            XFlush(d);
+            m_clickGrabArmed = false;
+        }
+    }
+
     static void drainWmEvents() {
         Display* d = wmDisplay();
         if (!d) return;
@@ -130,15 +234,29 @@ public:
         const bool wm = isStandaloneWm();
         const pid_t selfPid = getpid();
         bool sawMap = false;
+        QVector<Window> clickedHosts;
 
         while (XPending(d) > 0) {
             XEvent ev;
             XNextEvent(d, &ev);
 
-            if (wm && ev.type == MapRequest) {
+            if (ev.type == ButtonPress) {
+                XAllowEvents(d, ReplayPointer, CurrentTime);
+                XFlush(d);
+                if (ev.xbutton.window != 0) clickedHosts.push_back(ev.xbutton.window);
+            } else if (wm && ev.type == MapRequest) {
                 Window w = ev.xmaprequest.window;
-                XMapRaised(d, w);
-                if (getWindowPid(d, w, a.wmPid) == selfPid) {
+                if (w == desktopWindowId()) {
+                    XMapWindow(d, w);
+                    XLowerWindow(d, w);
+                } else if (appFrameWindows().contains(w)) {
+                    XMapWindow(d, w);
+                    restackStandaloneLayers(w);
+                } else if (w == dockWindowId() || popupLayerWindows().contains(w) || topOverlayWindows().contains(w)) {
+                    XMapRaised(d, w);
+                    restackStandaloneLayers();
+                } else if (getWindowPid(d, w, a.wmPid) == selfPid) {
+                    XMapRaised(d, w);
                     XSync(d, False);
                     XWindowAttributes attr{};
                     if (XGetWindowAttributes(d, w, &attr) && attr.map_state == IsViewable && !attr.override_redirect) {
@@ -147,6 +265,7 @@ public:
                                         PropModeReplace, reinterpret_cast<unsigned char*>(&w), 1);
                     }
                 } else {
+                    XMapRaised(d, w);
                     XFlush(d);
                     sawMap = true;
                 }
@@ -177,6 +296,10 @@ public:
             }
         }
         XFlush(d);
+
+        for (Window hw : clickedHosts) {
+            if (onHostButtonPress()) onHostButtonPress()(hw);
+        }
 
         if (sawMap) {
             const QSet<X11AppContainer*> list = activeContainers();
@@ -346,7 +469,9 @@ public:
 
         for (unsigned int i = 0; i < n; ++i) {
             Window w = kids[i];
-            if (w == ignoreWin || w == wmCheckWindow() || knownWindows.contains(w)) continue;
+            if (w == ignoreWin || w == wmCheckWindow() || w == desktopWindowId() || w == dockWindowId() ||
+                appFrameWindows().contains(w) || popupLayerWindows().contains(w) ||
+                topOverlayWindows().contains(w) || knownWindows.contains(w)) continue;
             if (getWindowPid(dpy, w, a.wmPid) == selfPid) continue;
 
             XWindowAttributes attr;
@@ -354,7 +479,6 @@ public:
             if (attr.map_state != IsViewable || attr.override_redirect) continue;
             if (attr.width < 60 || attr.height < 40) continue;
 
-            bool isDialog = false;
             bool rejected = false;
             if (a.wmType != 0) {
                 Atom actual = 0;
@@ -366,8 +490,7 @@ public:
                     Atom* list = reinterpret_cast<Atom*>(prop);
                     bool allowed = false;
                     for (unsigned long k = 0; k < cnt; ++k) {
-                        if (list[k] == a.typeNormal) allowed = true;
-                        else if (list[k] == a.typeDialog) { allowed = true; isDialog = true; }
+                        if (list[k] == a.typeNormal || list[k] == a.typeDialog) allowed = true;
                         else if (isRejectedAtom(a, list[k])) rejected = true;
                     }
                     XFree(prop);
@@ -376,8 +499,7 @@ public:
             }
 
             Window trans = 0;
-            bool hasTrans = (XGetTransientForHint(dpy, w, &trans) && trans != 0);
-            if (hasTrans && (attr.width < 260 || attr.height < 180)) continue;
+            if (XGetTransientForHint(dpy, w, &trans) && trans != 0) continue;
 
             found.push_back(w);
         }
@@ -515,35 +637,39 @@ public:
         int pw = qMax(1, qRound(width() * dpr));
         int ph = qMax(1, qRound(height() * dpr));
 
+        QPoint glob = mapToGlobal(QPoint(0, 0));
         QRect hostRc(px, py, pw, ph);
         QSize physSz(pw, ph);
+        QPoint physGlob(qRound(glob.x() * dpr), qRound(glob.y() * dpr));
         bool hostChg = force || (hostRc != m_lastSyncedHostRect);
         bool szChg = force || (physSz != m_lastSyncedSize);
-        if (!hostChg && !szChg) return;
+        bool globChg = force || (physGlob != m_lastSyncedGlobalPos);
+        if (!hostChg && !szChg && !globChg) return;
 
         m_lastSyncedHostRect = hostRc;
         m_lastSyncedSize = physSz;
+        m_lastSyncedGlobalPos = physGlob;
 
         ScopedXErrorIgnore guard;
         Display* dpy = sharedDisplay();
         if (!dpy) return;
 
-        if (hostChg) {
+        const bool standaloneFrame = isStandaloneWm() && window() && window()->parentWidget() == nullptr;
+        if (hostChg && !standaloneFrame) {
             XMoveResizeWindow(dpy, hostXid, px, py, static_cast<unsigned int>(pw), static_cast<unsigned int>(ph));
         }
         if (m_embedded && m_embeddedXid != 0) {
             if (szChg) {
                 XMoveResizeWindow(dpy, m_embeddedXid, 0, 0, static_cast<unsigned int>(pw), static_cast<unsigned int>(ph));
             }
-            if (hostChg || szChg) {
-                QPoint glob = mapToGlobal(QPoint(0, 0));
+            if (hostChg || szChg || globChg) {
                 XConfigureEvent ce{};
                 ce.type = ConfigureNotify;
                 ce.display = dpy;
                 ce.event = m_embeddedXid;
                 ce.window = m_embeddedXid;
-                ce.x = qRound(glob.x() * dpr);
-                ce.y = qRound(glob.y() * dpr);
+                ce.x = physGlob.x();
+                ce.y = physGlob.y();
                 ce.width = pw;
                 ce.height = ph;
                 ce.override_redirect = False;
@@ -554,6 +680,7 @@ public:
     }
 
     void stopAttached(bool killProcess = true) {
+        setClickToFocusArmed(false);
         m_pollTimer->stop();
         if (m_watchTimer) m_watchTimer->stop();
 
@@ -799,6 +926,7 @@ private:
         Display* dpy = sharedDisplay();
         Window hostXid = hostWindowId();
         if (!dpy || hostXid == 0) return;
+        QGuiApplication::sync();
 
         m_embedded = true;
         m_embeddedXid = xid;
@@ -862,6 +990,9 @@ private:
 
         m_status->hide();
         if (onEmbedded) onEmbedded();
+        QTimer::singleShot(0, this, [this]() {
+            if (m_embedded && m_embeddedXid != 0) syncHostAndChildGeometry(true);
+        });
     }
 
     void startWatchTimer() {
@@ -873,7 +1004,7 @@ private:
                     if (Display* dpy = sharedDisplay()) {
                         XWindowAttributes attr;
                         bool exists = (XGetWindowAttributes(dpy, m_embeddedXid, &attr) != 0);
-                        bool unmapped = (exists && m_hostVisible && !m_lastClipEmpty && attr.map_state == IsUnmapped);
+                        bool unmapped = (exists && isVisible() && m_hostVisible && !m_lastClipEmpty && attr.map_state == IsUnmapped);
 
                         if (!exists || (unmapped && ++m_unmappedTicks >= 3)) {
                             m_embeddedXid = 0;
@@ -1005,7 +1136,9 @@ private:
             pid_t selfPid = getpid();
             for (int i = static_cast<int>(n) - 1; i >= 0; --i) {
                 Window w = kids[i];
-                if (w == ignoreWin || w == wmCheckWindow() || initial.contains(w)) continue;
+                if (w == ignoreWin || w == wmCheckWindow() || w == desktopWindowId() || w == dockWindowId() ||
+                    appFrameWindows().contains(w) || popupLayerWindows().contains(w) ||
+                    topOverlayWindows().contains(w) || initial.contains(w)) continue;
                 if (getWindowPid(dpy, w, pidAtom) == selfPid) continue;
                 XWindowAttributes attr;
                 if (XGetWindowAttributes(dpy, w, &attr) &&
@@ -1042,4 +1175,6 @@ private:
     QRegion m_lastClipRegion;
     QSize m_lastSyncedSize;
     QRect m_lastSyncedHostRect;
+    QPoint m_lastSyncedGlobalPos;
+    bool m_clickGrabArmed = false;
 };

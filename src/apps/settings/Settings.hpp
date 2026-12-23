@@ -58,7 +58,7 @@ public:
 
     SettingsWidget(OSWindow* win, Hooks hooks)
         : QWidget(win->contentWidget()), m_hooks(std::move(hooks)) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
         auto* root = new QHBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
         root->setSpacing(0);

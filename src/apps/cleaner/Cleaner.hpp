@@ -24,7 +24,7 @@ public:
 
     CleanerWidget(OSWindow* win, const OSTheme& theme, Hooks hooks)
         : QWidget(win->contentWidget()), m_win(win), m_theme(theme), m_hooks(std::move(hooks)) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(20, 18, 20, 18);

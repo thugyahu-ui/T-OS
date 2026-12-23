@@ -21,6 +21,7 @@
 #include "tos_ipc.h"
 #include "tos_uapi.h"
 #include <QAbstractAnimation>
+#include <QCloseEvent>
 #include <QEasingCurve>
 #include <QElapsedTimer>
 #include <QFileSystemWatcher>
@@ -62,6 +63,7 @@ protected:
     void keyPressEvent(QKeyEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void showEvent(QShowEvent* e) override;
+    void closeEvent(QCloseEvent* e) override;
 
 private:
     OSTheme m_theme;
@@ -110,6 +112,9 @@ private:
     bool m_capturePending = false;
     QFileSystemWatcher* m_desktopWatcher = nullptr;
     QString m_watchedDesktopDir;
+    QFileSystemWatcher* m_appsWatcher = nullptr;
+    QTimer* m_appsRescanTimer = nullptr;
+    qint64 m_lastAppsDirStamp = 0;
     QPointer<BootScreen> m_bootScreen;
 #ifdef CPPOS_HAS_WEBENGINE
     QWebEngineView* m_webEngineKeepAlive = nullptr;
@@ -359,6 +364,11 @@ private:
     void stopScreenRecording(bool notify);
 
     static bool isStandaloneOS();
+    QWidget* windowHostParent() const;
+    void configureStandaloneOverlay(QWidget* w, bool isTopOverlay = false, bool noFocus = false);
+    void syncStandaloneWindowLayers(OSWindow* focusWin = nullptr);
+    void syncAppsDirectoryWatcher();
+    void rescanSystemAppsIfChanged(bool force = false);
     void shutdownTOS();
     void restartTOS();
     void suspendOrHibernate();

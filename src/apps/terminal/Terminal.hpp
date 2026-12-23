@@ -366,7 +366,7 @@ public:
     explicit TerminalGridView(QWidget* parent = nullptr)
         : QWidget(parent), m_utf8(QStringDecoder::Utf8) {
         setFocusPolicy(Qt::StrongFocus);
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
         resizeGrid(24, 80);
 
         m_blinkTimer = new QTimer(this);
@@ -1281,7 +1281,7 @@ public:
 
     TerminalWidget(OSWindow* win, const OSTheme& theme)
         : QWidget(win->contentWidget()), m_win(win), m_theme(theme), m_utf8(QStringDecoder::Utf8) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
         m_cwd = OSPath::activeHome(theme.sandboxMode);
         m_configPath = QDir(OSPath::sandboxRoot()).filePath("terminal_config.json");
         loadPrefs();

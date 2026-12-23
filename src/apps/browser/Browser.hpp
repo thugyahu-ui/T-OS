@@ -298,6 +298,7 @@ public:
     std::function<void(bool, const QString&)> onScreenShareChanged;
     std::function<void(const QString&, std::function<void(bool)>)> onRequestScreenShare;
     std::function<void(const QPixmap&)> onScreenShareFrame;
+    std::function<void(bool)> onFullscreenChanged;
 
     void stopScreenShare() {
 #ifdef CPPOS_HAS_WEBENGINE
@@ -316,7 +317,7 @@ public:
 
     BrowserWidget(OSWindow* win, const OSTheme& theme)
         : QWidget(win->contentWidget()), m_win(win), m_theme(theme) {
-        setAttribute(Qt::WA_TranslucentBackground);
+        setAutoFillBackground(false);
 
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
@@ -1457,10 +1458,23 @@ private:
             m_findBar->hide();
             if (m_drawerOpen) toggleDrawer();
             m_wasMaximizedBeforeFs = m_win->isMaximized;
-            if (!m_win->isMaximized) m_win->toggleMaximize();
+            if (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1 && m_win) {
+                if (QScreen* sc = m_win->screen() ? m_win->screen() : QGuiApplication::primaryScreen()) {
+                    m_win->setGeometry(sc->geometry());
+                }
+                m_win->raise();
+            } else if (!m_win->isMaximized) {
+                m_win->toggleMaximize();
+            }
         } else {
-            if (!m_wasMaximizedBeforeFs && m_win->isMaximized) m_win->toggleMaximize();
+            if (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1 && m_win) {
+                if (m_wasMaximizedBeforeFs && m_win->workAreaProvider) m_win->setGeometry(m_win->workAreaProvider());
+                else if (m_win->isMaximized) m_win->toggleMaximize();
+            } else if (!m_wasMaximizedBeforeFs && m_win->isMaximized) {
+                m_win->toggleMaximize();
+            }
         }
+        if (onFullscreenChanged) onFullscreenChanged(on);
     }
 
     void openFindBar() {
@@ -2211,6 +2225,11 @@ private:
         QWidget* topWin = this->window();
         if (!topWin || !topWin->isVisible()) return {};
         QScreen* scr = topWin->screen() ? topWin->screen() : QGuiApplication::primaryScreen();
+        if (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1 && scr) {
+            QRect sr = scr->geometry();
+            QPixmap full = scr->grabWindow(0, sr.x(), sr.y(), sr.width(), sr.height());
+            if (!isLikelyBlackPixmap(full)) return full;
+        }
 
         auto tryWinId = [&]() -> QPixmap {
             return scr ? scr->grabWindow(topWin->winId()) : QPixmap();
