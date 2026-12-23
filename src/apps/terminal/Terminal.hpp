@@ -450,6 +450,9 @@ public:
                 } else if (ch == ']') {
                     m_escState = EscState::Osc;
                     m_escBuf.clear();
+                } else if (ch == 'P' || ch == '_' || ch == '^') {
+                    m_escState = EscState::Dcs;
+                    m_escBuf.clear();
                 } else if (ch == '(' || ch == ')' || ch == '*' || ch == '+' || ch == '#') {
                     m_escState = EscState::Charset;
                 } else if (ch == '7') {
@@ -492,6 +495,13 @@ public:
                     m_escState = EscState::Normal;
                 } else {
                     if (m_escBuf.size() < 256) m_escBuf.append(ch);
+                }
+            } else if (m_escState == EscState::Dcs) {
+                if (u == 0x07) {
+                    m_escState = EscState::Normal;
+                } else if (u == 0x1B && i + 1 < text.size() && text[i + 1] == '\\') {
+                    ++i;
+                    m_escState = EscState::Normal;
                 }
             }
         }
@@ -774,7 +784,7 @@ protected:
     }
 
 private:
-    enum class EscState { Normal, Esc, Csi, Osc, Charset };
+    enum class EscState { Normal, Esc, Csi, Osc, Dcs, Charset };
 
     struct Cell {
         QChar ch = QChar(' ');
@@ -1043,15 +1053,36 @@ private:
         int semi = osc.indexOf(';');
         if (semi > 0) {
             int code = osc.left(semi).toInt();
+            QString arg = osc.mid(semi + 1);
             if ((code == 0 || code == 2) && onTitleChanged) {
-                onTitleChanged(osc.mid(semi + 1));
+                onTitleChanged(arg);
+            } else if ((code == 10 || code == 11) && arg == "?" && onSendInput) {
+                QColor c(code == 10 ? m_pal.fgHex : m_pal.bgHex);
+                QString resp = QString("\x1b]%1;rgb:%2/%3/%4\x07")
+                    .arg(code)
+                    .arg(c.red() * 257, 4, 16, QChar('0'))
+                    .arg(c.green() * 257, 4, 16, QChar('0'))
+                    .arg(c.blue() * 257, 4, 16, QChar('0'));
+                onSendInput(resp.toLatin1());
             }
         }
     }
 
     void handleCsi(const QString& rawParams, QChar finalCh) {
+        if (rawParams.startsWith('>')) {
+            if (finalCh == 'c' && onSendInput) onSendInput("\x1b[>0;276;0c");
+            return;
+        }
+        if (rawParams.startsWith('=') || rawParams.startsWith('<')) {
+            return;
+        }
         bool isPrivate = rawParams.startsWith('?');
         QString paramStr = isPrivate ? rawParams.mid(1) : rawParams;
+        // Strip intermediate bytes (e.g. space in DECSCUSR '\x1b[5 q')
+        while (!paramStr.isEmpty() && !paramStr.back().isDigit() && paramStr.back() != ';') {
+            if (finalCh == 'q' && paramStr.back() == ' ') return;
+            paramStr.chop(1);
+        }
 
         QVector<int> params;
         if (!paramStr.isEmpty()) {
@@ -1185,6 +1216,12 @@ private:
                 m_pendingWrap = false;
                 break;
             }
+            case 'S':
+                scrollRegionUp(m_scrollTop, m_scrollBottom, p1(1));
+                break;
+            case 'T':
+                scrollRegionDown(m_scrollTop, m_scrollBottom, p1(1));
+                break;
             case 's':
                 saveCursor();
                 break;
@@ -2002,10 +2039,13 @@ private:
     void enterAltScreen() {
         if (m_altScreenActive) return;
         m_altScreenActive = true;
-        m_gridView->resetForSession();
         m_stage->setCurrentWidget(m_gridView);
+        m_gridView->resetForSession();
         m_gridView->setFocus();
         syncPtyWindowSize();
+        QTimer::singleShot(50, this, [this]() {
+            if (m_altScreenActive) syncPtyWindowSize();
+        });
     }
 
     void leaveAltScreen() {
@@ -3182,6 +3222,12 @@ private:
         }
 
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        QString disp = env.value("DISPLAY").trimmed();
+        if (disp.isEmpty()) disp = qEnvironmentVariable("DISPLAY", ":0");
+        if (disp.isEmpty()) disp = ":0";
+        env.insert("DISPLAY", disp);
+        env.insert("QT_QPA_PLATFORM", "xcb");
+        env.insert("GDK_BACKEND", "x11");
         env.insert("HOME", runHome);
         env.insert("PWD", m_cwd);
         env.insert("TERM", "xterm-256color");

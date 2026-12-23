@@ -1083,6 +1083,12 @@ private:
         appendOutput("$ " + shownCmd + "\n", m_theme.effectiveAccent());
 
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        QString disp = env.value("DISPLAY").trimmed();
+        if (disp.isEmpty()) disp = qEnvironmentVariable("DISPLAY", ":0");
+        if (disp.isEmpty()) disp = ":0";
+        env.insert("DISPLAY", disp);
+        env.insert("QT_QPA_PLATFORM", "xcb");
+        env.insert("GDK_BACKEND", "x11");
         env.insert("HOME", m_theme.sandboxMode ? OSPath::sandboxRoot() : OSPath::realHome());
         env.insert("PWD", absDir);
         if (m_theme.sandboxMode) {

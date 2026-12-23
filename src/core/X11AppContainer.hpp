@@ -98,6 +98,15 @@ public:
         return s_dpy;
     }
 
+    // Dedicated Display* for root SubstructureRedirect/MapRequest so synchronous
+    // XQueryTree/XGetInputFocus calls on sharedDisplay() never drain events away
+    // from QSocketNotifier and deadlock modal dialogs (QFileDialog / QMessageBox).
+    static Display* wmDisplay() {
+        static Display* s_wmDpy = nullptr;
+        if (!s_wmDpy) s_wmDpy = XOpenDisplay(nullptr);
+        return s_wmDpy;
+    }
+
     static std::function<void()>& onRootMapNotify() {
         static std::function<void()> cb;
         return cb;
@@ -113,13 +122,81 @@ public:
         return active;
     }
 
+    static void drainWmEvents() {
+        Display* d = wmDisplay();
+        if (!d) return;
+        ScopedXErrorIgnore guard;
+        const XAtoms& a = wmAtoms(d);
+        const bool wm = isStandaloneWm();
+        const pid_t selfPid = getpid();
+        bool sawMap = false;
+
+        while (XPending(d) > 0) {
+            XEvent ev;
+            XNextEvent(d, &ev);
+
+            if (wm && ev.type == MapRequest) {
+                Window w = ev.xmaprequest.window;
+                XMapRaised(d, w);
+                if (getWindowPid(d, w, a.wmPid) == selfPid) {
+                    XSync(d, False);
+                    XWindowAttributes attr{};
+                    if (XGetWindowAttributes(d, w, &attr) && attr.map_state == IsViewable && !attr.override_redirect) {
+                        XSetInputFocus(d, w, RevertToParent, CurrentTime);
+                        XChangeProperty(d, DefaultRootWindow(d), a.activeWindow, XA_WINDOW, 32,
+                                        PropModeReplace, reinterpret_cast<unsigned char*>(&w), 1);
+                    }
+                } else {
+                    XFlush(d);
+                    sawMap = true;
+                }
+            } else if (wm && ev.type == ConfigureRequest) {
+                const XConfigureRequestEvent& cre = ev.xconfigurerequest;
+                X11AppContainer* owner = nullptr;
+                for (X11AppContainer* c : activeContainers()) {
+                    if (c && c->m_embedded && c->m_embeddedXid == cre.window) {
+                        owner = c;
+                        break;
+                    }
+                }
+                if (owner) {
+                    owner->syncHostAndChildGeometry(true);
+                } else {
+                    XWindowChanges wc{};
+                    wc.x = cre.x;
+                    wc.y = cre.y;
+                    wc.width = cre.width;
+                    wc.height = cre.height;
+                    wc.border_width = cre.border_width;
+                    wc.sibling = cre.above;
+                    wc.stack_mode = cre.detail;
+                    XConfigureWindow(d, cre.window, cre.value_mask, &wc);
+                }
+            } else if (ev.type == MapNotify && ev.xmap.window != wmCheckWindow()) {
+                sawMap = true;
+            }
+        }
+        XFlush(d);
+
+        if (sawMap) {
+            const QSet<X11AppContainer*> list = activeContainers();
+            for (X11AppContainer* c : list) {
+                if (c && !c->m_embedded && c->m_pollTimer && c->m_pollTimer->isActive()) {
+                    c->tryEmbedWindow();
+                }
+            }
+            if (onRootMapNotify()) onRootMapNotify()();
+        }
+    }
+
     static void ensureX11EventMonitor() {
         static QSocketNotifier* s_notifier = nullptr;
+        static QTimer* s_drainTimer = nullptr;
         if (s_notifier) return;
-        Display* dpy = sharedDisplay();
+        Display* dpy = wmDisplay();
         if (!dpy) return;
 
-        const XAtoms& at = atoms(dpy);
+        const XAtoms& at = wmAtoms(dpy);
         Window root = DefaultRootWindow(dpy);
         bool claimedWm = false;
 
@@ -147,70 +224,18 @@ public:
 
         s_notifier = new QSocketNotifier(ConnectionNumber(dpy), QSocketNotifier::Read);
         QObject::connect(s_notifier, &QSocketNotifier::activated, []() {
-            Display* d = sharedDisplay();
-            if (!d) return;
-            ScopedXErrorIgnore guard;
-            const XAtoms& a = atoms(d);
-            const bool wm = isStandaloneWm();
-            const pid_t selfPid = getpid();
-            bool sawMap = false;
+            drainWmEvents();
+        });
 
-            while (XPending(d) > 0) {
-                XEvent ev;
-                XNextEvent(d, &ev);
-
-                if (wm && ev.type == MapRequest) {
-                    Window w = ev.xmaprequest.window;
-                    XMapWindow(d, w);
-                    if (getWindowPid(d, w, a.wmPid) == selfPid) {
-                        XRaiseWindow(d, w);
-                        XSync(d, False);
-                        XWindowAttributes attr{};
-                        if (XGetWindowAttributes(d, w, &attr) && attr.map_state == IsViewable) {
-                            XSetInputFocus(d, w, RevertToParent, CurrentTime);
-                            XChangeProperty(d, DefaultRootWindow(d), a.activeWindow, XA_WINDOW, 32,
-                                            PropModeReplace, reinterpret_cast<unsigned char*>(&w), 1);
-                        }
-                    } else {
-                        sawMap = true;
-                    }
-                } else if (wm && ev.type == ConfigureRequest) {
-                    const XConfigureRequestEvent& cre = ev.xconfigurerequest;
-                    X11AppContainer* owner = nullptr;
-                    for (X11AppContainer* c : activeContainers()) {
-                        if (c && c->m_embedded && c->m_embeddedXid == cre.window) {
-                            owner = c;
-                            break;
-                        }
-                    }
-                    if (owner) {
-                        owner->syncHostAndChildGeometry(true);
-                    } else {
-                        XWindowChanges wc{};
-                        wc.x = cre.x;
-                        wc.y = cre.y;
-                        wc.width = cre.width;
-                        wc.height = cre.height;
-                        wc.border_width = cre.border_width;
-                        wc.sibling = cre.above;
-                        wc.stack_mode = cre.detail;
-                        XConfigureWindow(d, cre.window, cre.value_mask, &wc);
-                    }
-                } else if (ev.type == MapNotify && ev.xmap.window != wmCheckWindow()) {
-                    sawMap = true;
-                }
-            }
-
-            if (sawMap) {
-                const QSet<X11AppContainer*> list = activeContainers();
-                for (X11AppContainer* c : list) {
-                    if (c && !c->m_embedded && c->m_pollTimer && c->m_pollTimer->isActive()) {
-                        c->tryEmbedWindow();
-                    }
-                }
-                if (onRootMapNotify()) onRootMapNotify()();
+        // Safety drain for events queued into Xlib's buffer during round-trips
+        s_drainTimer = new QTimer();
+        s_drainTimer->setInterval(30);
+        QObject::connect(s_drainTimer, &QTimer::timeout, []() {
+            if (Display* d = wmDisplay()) {
+                if (XEventsQueued(d, QueuedAlready) > 0) drainWmEvents();
             }
         });
+        s_drainTimer->start();
     }
 
     static QSet<Window> snapshotTopLevelWindows() {
@@ -327,7 +352,7 @@ public:
             XWindowAttributes attr;
             if (!XGetWindowAttributes(dpy, w, &attr)) continue;
             if (attr.map_state != IsViewable || attr.override_redirect) continue;
-            if (attr.width < 220 || attr.height < 160) continue;
+            if (attr.width < 60 || attr.height < 40) continue;
 
             bool isDialog = false;
             bool rejected = false;
@@ -352,7 +377,7 @@ public:
 
             Window trans = 0;
             bool hasTrans = (XGetTransientForHint(dpy, w, &trans) && trans != 0);
-            if ((hasTrans || isDialog) && (attr.width < 380 || attr.height < 280)) continue;
+            if (hasTrans && (attr.width < 260 || attr.height < 180)) continue;
 
             found.push_back(w);
         }
@@ -633,6 +658,39 @@ private:
     };
 
     static const XAtoms& atoms(Display* dpy) {
+        static XAtoms a;
+        static Display* initedFor = nullptr;
+        if (dpy && initedFor != dpy) {
+            initedFor = dpy;
+            a.wmPid        = XInternAtom(dpy, "_NET_WM_PID", False);
+            a.wmName       = XInternAtom(dpy, "_NET_WM_NAME", False);
+            a.utf8         = XInternAtom(dpy, "UTF8_STRING", False);
+            a.wmType       = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False);
+            a.wmState      = XInternAtom(dpy, "_NET_WM_STATE", False);
+            a.wmStateModal = XInternAtom(dpy, "_NET_WM_STATE_MODAL", False);
+            a.wmProtocols  = XInternAtom(dpy, "WM_PROTOCOLS", False);
+            a.wmDelete     = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+            a.supportingWm = XInternAtom(dpy, "_NET_SUPPORTING_WM_CHECK", False);
+            a.supported    = XInternAtom(dpy, "_NET_SUPPORTED", False);
+            a.activeWindow = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False);
+            a.fullscreen   = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
+            a.closeWindow  = XInternAtom(dpy, "_NET_CLOSE_WINDOW", False);
+            a.typeNormal   = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_NORMAL", False);
+            a.typeDialog   = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DIALOG", False);
+            a.typeMenu     = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_MENU", False);
+            a.typePopup    = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_POPUP_MENU", False);
+            a.typeDropdown = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", False);
+            a.typeTooltip  = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_TOOLTIP", False);
+            a.typeCombo    = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_COMBO", False);
+            a.typeNotif    = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_NOTIFICATION", False);
+            a.typeSplash   = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_SPLASH", False);
+            a.typeDock     = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DOCK", False);
+            a.typeDesktop  = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DESKTOP", False);
+        }
+        return a;
+    }
+
+    static const XAtoms& wmAtoms(Display* dpy) {
         static XAtoms a;
         static Display* initedFor = nullptr;
         if (dpy && initedFor != dpy) {

@@ -1921,11 +1921,17 @@ inline void hardenPopupDialog(QDialog* dlg) {
             info->setMaximumWidth(qMax(160, capW - 108));
             info->setMaximumHeight(80);
         }
-        if ((mb->standardButtons() & QMessageBox::No) && !mb->defaultButton()) {
-            mb->setDefaultButton(QMessageBox::No);
-        } else if ((mb->standardButtons() & QMessageBox::Cancel) && !mb->defaultButton()) {
-            mb->setDefaultButton(QMessageBox::Cancel);
+        if (mb->standardButtons() & QMessageBox::No) {
+            if (!mb->defaultButton()) mb->setDefaultButton(QMessageBox::No);
+            mb->setEscapeButton(QMessageBox::No);
+        } else if (mb->standardButtons() & QMessageBox::Cancel) {
+            if (!mb->defaultButton()) mb->setDefaultButton(QMessageBox::Cancel);
+            mb->setEscapeButton(QMessageBox::Cancel);
         }
+        for (auto* btn : mb->findChildren<QPushButton*>()) {
+            btn->setCursor(Qt::PointingHandCursor);
+        }
+        mb->setMinimumWidth(qMin(300, capW));
         mb->setMaximumSize(capW, capH);
         mb->adjustSize();
     } else if (auto* id = qobject_cast<QInputDialog*>(dlg)) {
@@ -1990,6 +1996,12 @@ protected:
             if (auto* dlg = qobject_cast<QDialog*>(obj)) {
                 hardenPopupDialog(dlg);
                 centerAndClampDialog(dlg);
+                QPointer<QDialog> safeDlg(dlg);
+                QTimer::singleShot(0, dlg, [safeDlg]() {
+                    if (safeDlg && safeDlg->isVisible()) {
+                        centerAndClampDialog(safeDlg);
+                    }
+                });
             }
             return false;
         }
@@ -2074,6 +2086,8 @@ inline QString buildGlobalDialogStyle(const OSTheme& t) {
         "background-color: %2; color: %4; border: 1px solid %5; border-radius: 6px; padding: 5px 14px; min-width: 64px; }"
         "QDialog QPushButton:hover, QFileDialog QPushButton:hover, QInputDialog QPushButton:hover, QMessageBox QPushButton:hover { "
         "background-color: %7; color: %8; border-color: %7; }"
+        "QDialog QPushButton:focus, QMessageBox QPushButton:focus, QDialog QPushButton:default, QMessageBox QPushButton:default { "
+        "border: 1.5px solid %7; }"
         "QFileDialog QToolButton, QDialog QToolButton { "
         "background-color: %6; color: %4; border: 1px solid %5; border-radius: 5px; padding: 3px; }"
         "QFileDialog QToolButton:hover, QDialog QToolButton:hover { background-color: %7; color: %8; border-color: %7; }"

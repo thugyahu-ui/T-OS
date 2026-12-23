@@ -45,6 +45,7 @@ static void launch_termux_x11() {
 int main(int argc, char* argv[]) {
     launch_termux_x11();
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
 
     const bool isTermux = is_termux_env();
     const bool standalone = (qEnvironmentVariableIntValue("TOS_STANDALONE") == 1);

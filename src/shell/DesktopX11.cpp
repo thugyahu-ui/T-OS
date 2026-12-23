@@ -2,6 +2,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QApplication>
 #include <QGuiApplication>
 #include <QInputDialog>
 #include <QMessageBox>
@@ -16,7 +17,12 @@ int DesktopShell::ignoreX11FocusError(Display*, XErrorEvent*) { return 0; }
 
 void DesktopShell::reclaimX11Focus(QWidget* targetWin) {
     if (m_x11Embeds.isEmpty() && !isStandaloneOS()) return;
+    if (QApplication::activePopupWidget()) return;
     QWidget* top = (targetWin && targetWin->window()) ? targetWin->window() : static_cast<QWidget*>(this);
+    if (QWidget* modal = QApplication::activeModalWidget(); modal && modal->isVisible()) {
+        QWidget* mw = modal->window();
+        if (mw && mw->isVisible() && top != mw) top = mw;
+    }
     if (!top || !top->isVisible()) top = this;
     Window xid = static_cast<Window>(top->winId());
     if (xid == 0) return;
@@ -175,8 +181,8 @@ void DesktopShell::adoptExternalX11Window(Window xid) {
     if (title.isEmpty()) title = "X11 App";
 
     QSize nat = X11AppContainer::getWindowSize(xid);
-    int w = (nat.width() >= 320 && nat.width() <= 1600) ? (nat.width() + 10) : 820;
-    int h = (nat.height() >= 220 && nat.height() <= 1000) ? (nat.height() + 42) : 560;
+    int w = (nat.width() >= 120 && nat.width() <= 1600) ? qMax(320, nat.width() + 10) : 820;
+    int h = (nat.height() >= 80 && nat.height() <= 1000) ? qMax(220, nat.height() + 42) : 560;
 
     AppSpec spec{
         QString("x11:%1").arg(static_cast<qulonglong>(xid)),
